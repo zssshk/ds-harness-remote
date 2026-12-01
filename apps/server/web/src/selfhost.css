@@ -60,18 +60,26 @@
 }
 
 .site-shell .site-topbar .topbar-brand {
-  flex: 0 0 auto;
+  /* The brand must be allowed to shrink (with the word truncated, see
+     .topbar-brand-word) so the actions at the end of the row are never
+     pushed off-screen or overlapped. */
+  flex: 1 1 auto;
+  min-width: 0;
   gap: 10px;
 }
 
 .topbar-brand-mark {
   display: block;
+  flex: 0 0 auto;
   width: 42px;
   height: 42px;
   object-fit: contain;
 }
 
 .topbar-brand-word {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: #ffffff;
   font-size: 19px;
   font-weight: 720;
@@ -101,6 +109,7 @@
 
 .site-shell .site-topbar .topbar-actions {
   flex: 0 0 auto;
+  margin-left: auto;
   gap: 20px;
 }
 
@@ -856,7 +865,7 @@
   font-weight: 600;
   text-decoration: none;
 }
-.topbar-public-links { display: inline-flex; align-items: center; gap: 4px; margin-left: 10px; }
+.topbar-public-links { display: inline-flex; align-items: center; flex: 0 0 auto; gap: 4px; margin-left: 10px; }
 .topbar-public-links .topbar-github-link { margin-left: 0; }
 .topbar-public-links .topbar-primary-action { white-space: nowrap; }
 .topbar-primary-action { min-height: 38px; padding-inline: 18px; border-radius: 999px; font-weight: 650; }
@@ -1279,8 +1288,12 @@
   }
 
   .site-shell .site-topbar .topbar-actions {
-    position: absolute;
-    inset-inline-end: 0;
+    /* Keep the actions in the flex row. They used to be absolutely
+       positioned at the row's end, which put the theme toggle on top of
+       the "开始使用" button whenever the brand row overflowed. */
+    position: static;
+    flex: 0 0 auto;
+    margin-left: auto;
     gap: 6px;
   }
 
@@ -1299,6 +1312,12 @@
   .topbar-public-links .topbar-primary-action {
     padding-inline: 7px;
     font-size: 13px;
+  }
+
+  /* The GitHub link is duplicated in the hero and the footer; hide it in
+     the narrow header so the logo, "开始使用" and the theme toggle fit. */
+  .topbar-public-links .topbar-github-link {
+    display: none;
   }
 
   .topbar-brand-mark {
