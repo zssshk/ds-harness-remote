@@ -137,6 +137,21 @@
   background: rgba(104, 140, 192, 0.12);
 }
 
+/* Current-page nav link in the product topbar (e.g. 账号管理). */
+.product-topbar .topbar-link.active {
+  color: #ffffff;
+  background: rgba(104, 140, 192, 0.12);
+}
+:root[data-theme="light"] .product-topbar .topbar-link.active {
+  color: var(--landing-accent-hover);
+  background: #eaf1ff;
+}
+
+/* Admin accounts page (multi-account fork): keep the create form readable. */
+.admin-create-form {
+  max-width: 560px;
+}
+
 .site-shell .site-topbar .topbar-link:focus-visible,
 .site-shell .site-topbar .topbar-primary-action:focus-visible,
 .site-shell .site-topbar .topbar-brand:focus-visible,
@@ -1317,6 +1332,17 @@
   /* The GitHub link is duplicated in the hero and the footer; hide it in
      the narrow header so the logo, "开始使用" and the theme toggle fit. */
   .topbar-public-links .topbar-github-link {
+    display: none;
+  }
+
+  /* Product topbar (devices/admin pages): the "安全远程访问" subtitle
+     wraps one character per line when the actions squeeze the brand, so
+     hide it on narrow screens; the title already truncates with an
+     ellipsis (upstream). The GitHub link is duplicated in the footer. */
+  .product-topbar .topbar-brand-copy small {
+    display: none;
+  }
+  .product-topbar .product-github-link {
     display: none;
   }
 

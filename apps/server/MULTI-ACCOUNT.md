@@ -1,6 +1,6 @@
 # 多账号隔离（本 fork 的分叉功能）
 
-> **与上游的有意分叉**：上游 `liguobao/ds-harness-remote` 的 `apps/server` 是单账号最小自部署 Server，仓库 `AGENTS.md` 明确把“多账号 Server”列为禁止实现。本 fork（`zssshk/ds-harness-remote`）按仓库所有者的决定实现了多账号隔离，不再与上游该条规则保持一致。合上游更新时 `apps/server/src/{store,server,gateway}.ts`、`apps/server/tests/` 与本文档存在冲突，需要人工处理。
+> **与上游的有意分叉**：上游 `liguobao/ds-harness-remote` 的 `apps/server` 是单账号最小自部署 Server，仓库 `AGENTS.md` 明确把“多账号 Server”与“Admin 前后端”列为禁止实现。本 fork（`zssshk/ds-harness-remote`）按仓库所有者的决定实现了多账号隔离与管理员网页端，不再与上游该条规则保持一致。合上游更新时 `apps/server/src/{store,server,gateway}.ts`、`apps/server/tests/`、`apps/server/web/src/` 与本文档存在冲突，需要人工处理。
 
 ## 方案
 
@@ -54,6 +54,14 @@ curl -X POST https://dsh.allclb.com/api/v1/auth/password \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"currentPassword":"<旧密码>","newPassword":"<新密码>"}'
 ```
+
+## 网页端账号管理（仅管理员）
+
+- 入口：登录后在“我的设备”页眉点“账号管理”，或直接打开 `/app/admin`。
+- 只有管理员会话能进：普通账号打开 `/app/admin` 会被送回“我的设备”，页眉里也不显示入口；未登录打开会被送到登录页。是否管理员以后端会话的 `isAdmin` 为准，前端只做展示与跳转，后端接口仍会再校验。
+- 功能：列出全部账号（邮箱、角色、设备数、创建时间）、创建账号（邮箱 + 密码，密码至少 12 位，可勾“设为管理员”）、删除账号（二次确认；不能删自己、不能删最后一个管理员）、管理员重置某账号密码（改完该账号的全部 Web 会话失效）。
+- 没有自助注册：登录页没有注册入口，新账号只能由管理员在这里创建。
+- 实现：`apps/server/web/src/AdminAccountsPage.tsx`（路由与守卫在 `main.tsx`，入口在 `DevicesPage.tsx`）。
 
 ## 隔离规则
 
