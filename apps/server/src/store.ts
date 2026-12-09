@@ -176,15 +176,33 @@ export class Store {
     return (Object.values(this.state.devices) as SavedDevice[])
       .filter(d => !d.revoked && (account === undefined || d.account === account))
   }
-  register(descriptor: AccountDeviceDescriptor, account?: string): ReturnType<Store['issue']> {
+  // Fork signature keeps the owning account as 2nd arg; upstream #835's
+  // allowExisting option is the 3rd arg. Cross-device identityKey reuse is
+  // scoped to the same account (upstream checks globally, which would leak
+  // another account's key existence across accounts).
+  register(descriptor: AccountDeviceDescriptor, account?: string, options?: { allowExisting?: boolean }): ReturnType<Store['issue']> {
     const owner = account ?? this.bootstrapAccount
-    const old = this.state.devices[descriptor.deviceId]
+    const allowExisting = options?.allowExisting ?? true
+    const old = Object.hasOwn(this.state.devices, descriptor.deviceId) ? this.state.devices[descriptor.deviceId] : undefined
     if (old?.revoked) throw new ApiError('DEVICE_REVOKED', 403)
+    if (old && !allowExisting) throw new ApiError('INVALID_MESSAGE', 409)
     if (old && (old.account !== owner || old.descriptor.identityKey !== descriptor.identityKey || old.descriptor.role !== descriptor.role)) throw new ApiError('PEER_IDENTITY_MISMATCH', 409)
+    if (Object.values(this.state.devices).some(d => d.account === owner && d.descriptor.deviceId !== descriptor.deviceId && d.descriptor.identityKey === descriptor.identityKey)) {
+      throw new ApiError(allowExisting ? 'PEER_IDENTITY_MISMATCH' : 'INVALID_MESSAGE', 409)
+    }
     if (!old && this.list(owner).length >= 256) throw new ApiError('RATE_LIMITED', 429)
-    this.state.devices[descriptor.deviceId] = { descriptor, revoked: false, lastSeenAt: old?.lastSeenAt ?? 0, account: owner }
-    this.invalidate(descriptor.deviceId)
-    return this.issue(descriptor.deviceId, owner)
+    if (old) {
+      this.state.devices[descriptor.deviceId] = { descriptor, revoked: false, lastSeenAt: old.lastSeenAt, account: owner }
+      this.invalidate(descriptor.deviceId)
+      return this.issue(descriptor.deviceId, owner)
+    }
+    this.state.devices[descriptor.deviceId] = { descriptor, revoked: false, lastSeenAt: 0, account: owner }
+    try {
+      return this.issue(descriptor.deviceId, owner)
+    } catch (error) {
+      delete this.state.devices[descriptor.deviceId]
+      throw error
+    }
   }
   private issue(deviceId: string, account: string, refreshTokenExpiresAt = Date.now() + 30 * 86400_000, previous?: { token: string; record: z.infer<typeof tokenSchema> }) {
     const tokens = { ...this.state.tokens }

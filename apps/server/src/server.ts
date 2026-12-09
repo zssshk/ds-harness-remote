@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { isIP } from 'node:net'
 import { z } from 'zod'
-import { MAX_DEVICE_NAME_LENGTH, deviceRegistrationRequestSchema, deviceRefreshRequestSchema, parseWireJson } from '@dsh-remote/protocol'
+import { MAX_DEVICE_NAME_LENGTH, deviceRegistrationRequestSchema, deviceRefreshRequestSchema, parseWireJson, registerOwnedRoleRequestSchema } from '@dsh-remote/protocol'
 import { ApiError, Store, hash, secret } from './store.js'
 import { Gateway } from './gateway.js'
 import { AttentionWebhookDispatcher, type AttentionWebhookOptions } from './attention-webhook.js'
@@ -360,11 +360,22 @@ export function createRemoteServer(config: Config) {
       json(res, 200, { status: 'revoked' }); return
     }
     if (method === 'POST' && (path === '/api/v1/devices/register' || path === '/api/v1/devices/register-owned-role')) {
-      const source = path.endsWith('register-owned-role') ? deviceAuth(req) : undefined
+      // Upstream #835, adapted to multi-account: auth is checked both before
+      // and after reading the body, so a device revoked / account logged out
+      // mid-body fails closed. Owned-role registration is anchored to the
+      // authorizing device's own account; account registration to the login
+      // session's account. allowExisting is false for owned-role (a fresh
+      // device id is required), true for account re-registration.
+      const isOwnedRole = path === '/api/v1/devices/register-owned-role'
+      if (isOwnedRole) deviceAuth(req)
+      else accountAuth(req)
+      const { device } = (isOwnedRole ? registerOwnedRoleRequestSchema : deviceRegistrationRequestSchema).parse(await body(req))
+      const source = isOwnedRole ? deviceAuth(req) : undefined
       const account = source ? source.account : accountAuth(req).account
-      const { device } = deviceRegistrationRequestSchema.parse(await body(req))
-      if (source && (source.descriptor.deviceId === device.deviceId || source.descriptor.role === device.role)) throw new ApiError('INVALID_MESSAGE', 409)
-      json(res, 200, store.register(device, account)); return
+      if (source && (source.descriptor.deviceId === device.deviceId || source.descriptor.role === device.role || source.descriptor.identityKey === device.identityKey)) {
+        throw new ApiError('INVALID_MESSAGE', 409)
+      }
+      json(res, 200, store.register(device, account, { allowExisting: !source })); return
     }
     if (method === 'POST' && path === '/api/v1/auth/refresh') {
       const data = deviceRefreshRequestSchema.parse(await body(req))
