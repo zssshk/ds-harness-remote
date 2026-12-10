@@ -66047,13 +66047,19 @@ function encodeClose(message) {
   return bytes;
 }
 function decodeClose(bytes) {
-  if (bytes.byteLength < 2) {
+  if (bytes.byteLength === 0) {
     return { code: 1005, reason: "" };
+  }
+  if (bytes.byteLength === 1) {
+    throw new ProtocolError("invalid CLOSE payload");
   }
   const code = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint16(0);
   return { code, reason: decodeText(bytes.subarray(2)) };
 }
 function encodeWindow(bytes) {
+  if (!Number.isInteger(bytes) || bytes < 1 || bytes > 4294967295) {
+    throw new ProtocolError(`invalid WINDOW grant ${bytes}`);
+  }
   const payload = new Uint8Array(4);
   new DataView(payload.buffer).setUint32(0, bytes);
   return payload;
@@ -66069,7 +66075,7 @@ function decodeWindow(bytes) {
   return value;
 }
 function sendableCloseCode(code) {
-  if (code === void 0) {
+  if (code === void 0 || !Number.isInteger(code)) {
     return 1e3;
   }
   if (code >= 1e3 && code <= 1014 && code !== 1004 && code !== 1005 && code !== 1006) {
@@ -66084,11 +66090,35 @@ function sendableCloseReason(reason) {
   if (!reason) {
     return "";
   }
-  let result = reason;
-  while (encoder.encode(result).byteLength > 123) {
-    result = result.slice(0, -1);
+  let bytes = 0;
+  let end = 0;
+  while (end < reason.length) {
+    const cp = reason.codePointAt(end);
+    if (cp === void 0) {
+      break;
+    }
+    let charBytes;
+    let step;
+    if (cp <= 127) {
+      charBytes = 1;
+      step = 1;
+    } else if (cp <= 2047) {
+      charBytes = 2;
+      step = 1;
+    } else if (cp <= 65535) {
+      charBytes = 3;
+      step = 1;
+    } else {
+      charBytes = 4;
+      step = 2;
+    }
+    if (bytes + charBytes > 123) {
+      return reason.slice(0, end);
+    }
+    bytes += charBytes;
+    end += step;
   }
-  return result;
+  return reason;
 }
 function responseHasBody(method, status2) {
   return method !== "HEAD" && status2 >= 200 && status2 !== 204 && status2 !== 205 && status2 !== 304;
@@ -88124,329 +88154,276 @@ function serializedBytes(value) {
 }
 
 // packages/plugin/src/client-control.ts
+var OAUTH_PROVIDER_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
+var DYNAMIC_BACKEND_WORKSPACE_ROUTE = /^([a-z0-9][a-z0-9_-]{0,31})\.(workspaces\.list|workspace\.open|workspace\.create)$/;
+var BACKEND_DISPLAY_LABELS = /* @__PURE__ */ new Map([
+  ["cursor", "Cursor"],
+  ["antigravity", "Antigravity"],
+  ["pi", "Pi"],
+  ["opencode", "OpenCode"],
+  ["claude", "Claude"],
+  ["hermes", "Hermes"]
+]);
+async function probeRemoteCodexSupport(context, local) {
+  const remote = context.activeRemote();
+  if (remote === void 0) return false;
+  try {
+    remote.features = await probeRemoteHostFeatures(remote.client, remote.clientVersion);
+    return remote.features.codex;
+  } catch (error62) {
+    if (!local) throw error62;
+    return false;
+  }
+}
+function buildAccountAndStatusHandlers(context) {
+  return [
+    ["status", () => context.detailedStatus()],
+    ["client.authorization.status", async () => ({
+      hasCredentials: await context.server.hasStoredAuthorization()
+    })],
+    ["devices", () => context.devices()],
+    ["client.account.providers", () => context.server.oauthProviders()],
+    ["client.account.login", (payload) => {
+      const value = record3(payload);
+      if (typeof value.email !== "string" || typeof value.password !== "string") {
+        throw new ClientModeError("INVALID_MESSAGE", "Email and password are required.");
+      }
+      return context.authorizeClientWithAccount(
+        value.email,
+        value.password,
+        readAccountVerification(value.verification)
+      );
+    }],
+    ["client.account.qr.start", (payload) => {
+      const value = record3(payload);
+      const provider = value.provider ?? "zhihu";
+      if (typeof provider !== "string" || !OAUTH_PROVIDER_PATTERN.test(provider)) {
+        throw new ClientModeError("INVALID_MESSAGE", "An OAuth provider ID is required.");
+      }
+      return context.startClientOAuthQrLogin(provider);
+    }],
+    ["client.account.qr.poll", (payload) => {
+      const value = record3(payload);
+      if (typeof value.qrId !== "string" || value.qrId.length < 20) {
+        throw new ClientModeError("INVALID_MESSAGE", "A QR login session is required.");
+      }
+      return context.pollClientOAuthQrLogin(value.qrId);
+    }]
+  ];
+}
+function buildWorkspaceHandlers(context) {
+  return [
+    ["preview.open", (payload) => {
+      const remote = context.activeRemote();
+      if (remote === void 0) throw new ClientModeError("TRANSPORT_CLOSED", "Connect to a Remote Host first.");
+      context.preview ??= new LoopbackPreview(remote.client);
+      return context.preview.open(record3(payload).port);
+    }],
+    ["directory.list", (payload, signal) => {
+      const value = record3(payload);
+      if (typeof value.targetDeviceId !== "string") throw new ClientModeError("INVALID_MESSAGE", "A Host is required.");
+      return context.listRemoteDirectory(
+        value.targetDeviceId,
+        typeof value.path === "string" ? value.path : void 0,
+        signal
+      );
+    }],
+    ["workspaces.list", (payload, signal) => {
+      const value = record3(payload);
+      if (typeof value.targetDeviceId !== "string") throw new ClientModeError("INVALID_MESSAGE", "A Host is required.");
+      return context.listRemoteWorkspaces(value.targetDeviceId, signal);
+    }],
+    ["workspace.open", (payload, signal) => {
+      const value = record3(payload);
+      if (typeof value.targetDeviceId !== "string" || typeof value.path !== "string") {
+        throw new ClientModeError("INVALID_MESSAGE", "A Host and working directory are required.");
+      }
+      return context.openRemoteWorkspace(value.targetDeviceId, value.path, signal);
+    }],
+    ["acp.workspaces.list", (payload, signal) => {
+      const value = record3(payload);
+      if (typeof value.targetDeviceId !== "string" || typeof value.backend !== "string" || value.backend.trim() === "") {
+        throw new ClientModeError("INVALID_MESSAGE", "A Host and ACP backend are required.");
+      }
+      return context.listCursorWorkspaces(value.targetDeviceId, signal, value.backend.trim());
+    }],
+    ["acp.workspace.open", (payload, signal) => {
+      const value = record3(payload);
+      if (typeof value.targetDeviceId !== "string" || typeof value.workspaceId !== "string" || typeof value.backend !== "string" || value.backend.trim() === "") {
+        throw new ClientModeError("INVALID_MESSAGE", "A Host, ACP backend, and Workspace are required.");
+      }
+      return context.openCursorWorkspace(value.targetDeviceId, value.workspaceId, signal, value.backend.trim());
+    }],
+    ["acp.workspace.create", (payload, signal) => {
+      const value = record3(payload);
+      if (typeof value.targetDeviceId !== "string" || typeof value.path !== "string" || typeof value.backend !== "string" || value.backend.trim() === "") {
+        throw new ClientModeError("INVALID_MESSAGE", "A Host, ACP backend, and project directory are required.");
+      }
+      return context.createCursorWorkspace(value.targetDeviceId, value.path, signal, value.backend.trim());
+    }],
+    ["workspace.selection.consume", (payload) => {
+      const value = record3(payload);
+      if (typeof value.targetDeviceId !== "string" || typeof value.workspaceId !== "string") {
+        throw new ClientModeError("INVALID_MESSAGE", "A Host and Workspace are required.");
+      }
+      return context.consumeWorkspaceSelection({
+        targetDeviceId: value.targetDeviceId,
+        workspaceId: value.workspaceId,
+        ...value.backend === "codex" || isValidAcpBackendId(value.backend) ? { backend: value.backend } : {},
+        ...typeof value.sessionId === "string" ? { sessionId: value.sessionId } : {}
+      });
+    }]
+  ];
+}
+function buildCodexHandlers(context) {
+  return [
+    ["codex.workspaces.list", (payload, signal) => {
+      const value = record3(payload);
+      if (typeof value.targetDeviceId !== "string") throw new ClientModeError("INVALID_MESSAGE", "A Host is required.");
+      return context.listCodexWorkspaces(value.targetDeviceId, signal);
+    }],
+    ["codex.workspace.open", (payload, signal) => {
+      const value = record3(payload);
+      if (typeof value.targetDeviceId !== "string" || typeof value.workspaceId !== "string") {
+        throw new ClientModeError("INVALID_MESSAGE", "A Host and CodeX Workspace are required.");
+      }
+      return context.openCodexWorkspace(value.targetDeviceId, value.workspaceId, signal);
+    }],
+    ["codex.workspace.create", (payload, signal) => {
+      const value = record3(payload);
+      if (typeof value.targetDeviceId !== "string" || typeof value.path !== "string") {
+        throw new ClientModeError("INVALID_MESSAGE", "A Host and CodeX project directory are required.");
+      }
+      return context.createCodexWorkspace(value.targetDeviceId, value.path, signal);
+    }],
+    ["codex.call", (payload, signal) => {
+      const value = record3(payload);
+      if (typeof value.method !== "string" || !("params" in value)) {
+        throw new ClientModeError("INVALID_MESSAGE", "A Codex method and params are required.");
+      }
+      const remote = context.activeCodexRemote();
+      if (remote !== void 0) return new CodexRemoteClient(remote.client).request(value.method, value.params, signal);
+      const host = context.requireLocalCodex();
+      return host.codexCall(value, signal);
+    }],
+    ["codex.probe", async () => {
+      const local = context.localCodexAvailable();
+      const remoteSupported = await probeRemoteCodexSupport(context, local);
+      return { supported: local || remoteSupported, local, remote: remoteSupported };
+    }],
+    ["codex.respond", (payload, signal) => {
+      const value = record3(payload);
+      const remote = context.activeCodexRemote();
+      if (remote !== void 0) return remote.client.rpc("codex.app.respond", value, signal);
+      const host = context.requireLocalCodex();
+      return host.codexRespond(value, signal);
+    }],
+    ["codex.stream.open", (payload, signal) => context.openCodexStream(payload, signal)],
+    ["codex.stream.next", (payload, signal) => context.nextCodexFrames(payload, signal)],
+    ["codex.stream.close", (payload) => context.closeCodexStream(payload)]
+  ];
+}
+function buildHostAndRouteHandlers(context) {
+  return [
+    ["plugin.route", (payload, signal) => {
+      const value = record3(payload);
+      if (typeof value.route !== "string" || !isAllowedPluginRoute(value.route)) {
+        throw new ClientModeError("INVALID_MESSAGE", "A valid plugin route is required.");
+      }
+      if (value.route === "api/session/uploadFileBinary" && (typeof value.targetDeviceId !== "string" || context.activeRemote()?.target.deviceId !== value.targetDeviceId)) {
+        throw new ClientModeError("REMOTE_NOT_CONNECTED", "The selected upload Host changed. Select the file again.");
+      }
+      if (!isRecord(value.body)) throw new ClientModeError("INVALID_MESSAGE", "A plugin route body object is required.");
+      return context.pluginRoute(value.route, value.body, signal);
+    }],
+    ["host.account.login", (payload) => {
+      if (context.host === void 0) throw new ClientModeError("METHOD_NOT_ALLOWED", "This plugin is not running as a Host.");
+      const value = record3(payload);
+      if (typeof value.email !== "string" || typeof value.password !== "string") {
+        throw new ClientModeError("INVALID_MESSAGE", "Email and password are required.");
+      }
+      return context.host.authorizeHostWithAccount(
+        value.email,
+        value.password,
+        readAccountVerification(value.verification)
+      );
+    }],
+    ["host.authorization.set", (payload) => {
+      const value = record3(payload);
+      if (typeof value.enabled !== "boolean") {
+        throw new ClientModeError("INVALID_MESSAGE", "Host authorization state is required.");
+      }
+      return context.setHostAuthorization(value.enabled);
+    }],
+    ["host.registration-code.submit", (payload) => {
+      if (context.host === void 0) throw new ClientModeError("METHOD_NOT_ALLOWED", "This plugin is not running as a Host.");
+      const value = record3(payload);
+      if (typeof value.code !== "string" || value.code.trim() === "") {
+        throw new ClientModeError("INVALID_MESSAGE", "A Host registration code is required.");
+      }
+      return context.host.authorizeHostWithCode(value.code);
+    }],
+    ["mode.set", (payload, signal) => {
+      const value = record3(payload);
+      if (value.mode !== "local" && value.mode !== "remote") {
+        throw new ClientModeError("INVALID_MESSAGE", "Mode must be local or remote.");
+      }
+      return context.setMode(
+        value.mode,
+        typeof value.targetDeviceId === "string" ? value.targetDeviceId : void 0,
+        signal
+      );
+    }]
+  ];
+}
+function matchDynamicBackendWorkspaceRoute(context, endpoint) {
+  const match = DYNAMIC_BACKEND_WORKSPACE_ROUTE.exec(endpoint);
+  if (match === null) return void 0;
+  const backend = match[1];
+  const action = match[2];
+  const label = BACKEND_DISPLAY_LABELS.get(backend) ?? backend;
+  if (action === "workspaces.list") {
+    return (payload, signal) => {
+      const value = record3(payload);
+      if (typeof value.targetDeviceId !== "string") throw new ClientModeError("INVALID_MESSAGE", "A Host is required.");
+      return context.listCursorWorkspaces(value.targetDeviceId, signal, backend);
+    };
+  }
+  if (action === "workspace.open") {
+    return (payload, signal) => {
+      const value = record3(payload);
+      if (typeof value.targetDeviceId !== "string" || typeof value.workspaceId !== "string") {
+        throw new ClientModeError("INVALID_MESSAGE", `A Host and ${label} Workspace are required.`);
+      }
+      return context.openCursorWorkspace(value.targetDeviceId, value.workspaceId, signal, backend);
+    };
+  }
+  return (payload, signal) => {
+    const value = record3(payload);
+    if (typeof value.targetDeviceId !== "string" || typeof value.path !== "string") {
+      throw new ClientModeError("INVALID_MESSAGE", `A Host and ${label} project directory are required.`);
+    }
+    return context.createCursorWorkspace(value.targetDeviceId, value.path, signal, backend);
+  };
+}
 var ClientControl = class {
   constructor(context) {
     this.context = context;
+    this.exactHandlers = new Map([
+      ...buildAccountAndStatusHandlers(context),
+      ...buildWorkspaceHandlers(context),
+      ...buildCodexHandlers(context),
+      ...buildHostAndRouteHandlers(context)
+    ]);
   }
+  exactHandlers;
   async handleControl(endpoint, payload, signal) {
     try {
-      if (endpoint === "status") return ok(await this.context.detailedStatus());
-      if (endpoint === "client.authorization.status") {
-        return ok({ hasCredentials: await this.context.server.hasStoredAuthorization() });
+      const handler = this.exactHandlers.get(endpoint) ?? matchDynamicBackendWorkspaceRoute(this.context, endpoint);
+      if (handler === void 0) {
+        throw new ClientModeError("METHOD_NOT_FOUND", "The remote-mode control method does not exist.");
       }
-      if (endpoint === "devices") return ok(await this.context.devices());
-      if (endpoint === "client.account.providers") return ok(await this.context.server.oauthProviders());
-      if (endpoint === "client.account.login") {
-        const value = record3(payload);
-        if (typeof value.email !== "string" || typeof value.password !== "string") {
-          throw new ClientModeError("INVALID_MESSAGE", "Email and password are required.");
-        }
-        return ok(await this.context.authorizeClientWithAccount(value.email, value.password, readAccountVerification(value.verification)));
-      }
-      if (endpoint === "client.account.qr.start") {
-        const value = record3(payload);
-        const provider = value.provider ?? "zhihu";
-        if (typeof provider !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(provider)) {
-          throw new ClientModeError("INVALID_MESSAGE", "An OAuth provider ID is required.");
-        }
-        return ok(await this.context.startClientOAuthQrLogin(provider));
-      }
-      if (endpoint === "client.account.qr.poll") {
-        const value = record3(payload);
-        if (typeof value.qrId !== "string" || value.qrId.length < 20) {
-          throw new ClientModeError("INVALID_MESSAGE", "A QR login session is required.");
-        }
-        return ok(await this.context.pollClientOAuthQrLogin(value.qrId));
-      }
-      if (endpoint === "preview.open") {
-        const remote = this.context.activeRemote();
-        if (remote === void 0) throw new ClientModeError("TRANSPORT_CLOSED", "Connect to a Remote Host first.");
-        this.context.preview ??= new LoopbackPreview(remote.client);
-        return ok(await this.context.preview.open(record3(payload).port));
-      }
-      if (endpoint === "directory.list") {
-        const value = record3(payload);
-        if (typeof value.targetDeviceId !== "string") throw new ClientModeError("INVALID_MESSAGE", "A Host is required.");
-        return ok(await this.context.listRemoteDirectory(
-          value.targetDeviceId,
-          typeof value.path === "string" ? value.path : void 0,
-          signal
-        ));
-      }
-      if (endpoint === "workspaces.list") {
-        const value = record3(payload);
-        if (typeof value.targetDeviceId !== "string") throw new ClientModeError("INVALID_MESSAGE", "A Host is required.");
-        return ok(await this.context.listRemoteWorkspaces(value.targetDeviceId, signal));
-      }
-      if (endpoint === "codex.workspaces.list") {
-        const value = record3(payload);
-        if (typeof value.targetDeviceId !== "string") throw new ClientModeError("INVALID_MESSAGE", "A Host is required.");
-        return ok(await this.context.listCodexWorkspaces(value.targetDeviceId, signal));
-      }
-      if (endpoint === "workspace.open") {
-        const value = record3(payload);
-        if (typeof value.targetDeviceId !== "string" || typeof value.path !== "string") {
-          throw new ClientModeError("INVALID_MESSAGE", "A Host and working directory are required.");
-        }
-        return ok(await this.context.openRemoteWorkspace(value.targetDeviceId, value.path, signal));
-      }
-      if (endpoint === "codex.workspace.open") {
-        const value = record3(payload);
-        if (typeof value.targetDeviceId !== "string" || typeof value.workspaceId !== "string") {
-          throw new ClientModeError("INVALID_MESSAGE", "A Host and CodeX Workspace are required.");
-        }
-        return ok(await this.context.openCodexWorkspace(value.targetDeviceId, value.workspaceId, signal));
-      }
-      if (endpoint === "codex.workspace.create") {
-        const value = record3(payload);
-        if (typeof value.targetDeviceId !== "string" || typeof value.path !== "string") {
-          throw new ClientModeError("INVALID_MESSAGE", "A Host and CodeX project directory are required.");
-        }
-        return ok(await this.context.createCodexWorkspace(value.targetDeviceId, value.path, signal));
-      }
-      if (endpoint === "cursor.workspaces.list") {
-        const value = record3(payload);
-        if (typeof value.targetDeviceId !== "string") throw new ClientModeError("INVALID_MESSAGE", "A Host is required.");
-        return ok(await this.context.listCursorWorkspaces(value.targetDeviceId, signal, "cursor"));
-      }
-      if (endpoint === "cursor.workspace.open") {
-        const value = record3(payload);
-        if (typeof value.targetDeviceId !== "string" || typeof value.workspaceId !== "string") {
-          throw new ClientModeError("INVALID_MESSAGE", "A Host and Cursor Workspace are required.");
-        }
-        return ok(await this.context.openCursorWorkspace(value.targetDeviceId, value.workspaceId, signal, "cursor"));
-      }
-      if (endpoint === "cursor.workspace.create") {
-        const value = record3(payload);
-        if (typeof value.targetDeviceId !== "string" || typeof value.path !== "string") {
-          throw new ClientModeError("INVALID_MESSAGE", "A Host and Cursor project directory are required.");
-        }
-        return ok(await this.context.createCursorWorkspace(value.targetDeviceId, value.path, signal, "cursor"));
-      }
-      if (endpoint === "antigravity.workspaces.list") {
-        const value = record3(payload);
-        if (typeof value.targetDeviceId !== "string") throw new ClientModeError("INVALID_MESSAGE", "A Host is required.");
-        return ok(await this.context.listCursorWorkspaces(value.targetDeviceId, signal, "antigravity"));
-      }
-      if (endpoint === "antigravity.workspace.open") {
-        const value = record3(payload);
-        if (typeof value.targetDeviceId !== "string" || typeof value.workspaceId !== "string") {
-          throw new ClientModeError("INVALID_MESSAGE", "A Host and Antigravity Workspace are required.");
-        }
-        return ok(await this.context.openCursorWorkspace(value.targetDeviceId, value.workspaceId, signal, "antigravity"));
-      }
-      if (endpoint === "antigravity.workspace.create") {
-        const value = record3(payload);
-        if (typeof value.targetDeviceId !== "string" || typeof value.path !== "string") {
-          throw new ClientModeError("INVALID_MESSAGE", "A Host and Antigravity project directory are required.");
-        }
-        return ok(await this.context.createCursorWorkspace(value.targetDeviceId, value.path, signal, "antigravity"));
-      }
-      if (endpoint === "pi.workspaces.list") {
-        const value = record3(payload);
-        if (typeof value.targetDeviceId !== "string") throw new ClientModeError("INVALID_MESSAGE", "A Host is required.");
-        return ok(await this.context.listCursorWorkspaces(value.targetDeviceId, signal, "pi"));
-      }
-      if (endpoint === "pi.workspace.open") {
-        const value = record3(payload);
-        if (typeof value.targetDeviceId !== "string" || typeof value.workspaceId !== "string") {
-          throw new ClientModeError("INVALID_MESSAGE", "A Host and Pi Workspace are required.");
-        }
-        return ok(await this.context.openCursorWorkspace(value.targetDeviceId, value.workspaceId, signal, "pi"));
-      }
-      if (endpoint === "pi.workspace.create") {
-        const value = record3(payload);
-        if (typeof value.targetDeviceId !== "string" || typeof value.path !== "string") {
-          throw new ClientModeError("INVALID_MESSAGE", "A Host and Pi project directory are required.");
-        }
-        return ok(await this.context.createCursorWorkspace(value.targetDeviceId, value.path, signal, "pi"));
-      }
-      if (endpoint === "opencode.workspaces.list") {
-        const value = record3(payload);
-        if (typeof value.targetDeviceId !== "string") throw new ClientModeError("INVALID_MESSAGE", "A Host is required.");
-        return ok(await this.context.listCursorWorkspaces(value.targetDeviceId, signal, "opencode"));
-      }
-      if (endpoint === "opencode.workspace.open") {
-        const value = record3(payload);
-        if (typeof value.targetDeviceId !== "string" || typeof value.workspaceId !== "string") {
-          throw new ClientModeError("INVALID_MESSAGE", "A Host and OpenCode Workspace are required.");
-        }
-        return ok(await this.context.openCursorWorkspace(value.targetDeviceId, value.workspaceId, signal, "opencode"));
-      }
-      if (endpoint === "opencode.workspace.create") {
-        const value = record3(payload);
-        if (typeof value.targetDeviceId !== "string" || typeof value.path !== "string") {
-          throw new ClientModeError("INVALID_MESSAGE", "A Host and OpenCode project directory are required.");
-        }
-        return ok(await this.context.createCursorWorkspace(value.targetDeviceId, value.path, signal, "opencode"));
-      }
-      if (endpoint === "claude.workspaces.list") {
-        const value = record3(payload);
-        if (typeof value.targetDeviceId !== "string") throw new ClientModeError("INVALID_MESSAGE", "A Host is required.");
-        return ok(await this.context.listCursorWorkspaces(value.targetDeviceId, signal, "claude"));
-      }
-      if (endpoint === "claude.workspace.open") {
-        const value = record3(payload);
-        if (typeof value.targetDeviceId !== "string" || typeof value.workspaceId !== "string") {
-          throw new ClientModeError("INVALID_MESSAGE", "A Host and Claude Workspace are required.");
-        }
-        return ok(await this.context.openCursorWorkspace(value.targetDeviceId, value.workspaceId, signal, "claude"));
-      }
-      if (endpoint === "claude.workspace.create") {
-        const value = record3(payload);
-        if (typeof value.targetDeviceId !== "string" || typeof value.path !== "string") {
-          throw new ClientModeError("INVALID_MESSAGE", "A Host and Claude project directory are required.");
-        }
-        return ok(await this.context.createCursorWorkspace(value.targetDeviceId, value.path, signal, "claude"));
-      }
-      if (endpoint === "hermes.workspaces.list") {
-        const value = record3(payload);
-        if (typeof value.targetDeviceId !== "string") throw new ClientModeError("INVALID_MESSAGE", "A Host is required.");
-        return ok(await this.context.listCursorWorkspaces(value.targetDeviceId, signal, "hermes"));
-      }
-      if (endpoint === "hermes.workspace.open") {
-        const value = record3(payload);
-        if (typeof value.targetDeviceId !== "string" || typeof value.workspaceId !== "string") {
-          throw new ClientModeError("INVALID_MESSAGE", "A Host and Hermes Workspace are required.");
-        }
-        return ok(await this.context.openCursorWorkspace(value.targetDeviceId, value.workspaceId, signal, "hermes"));
-      }
-      if (endpoint === "hermes.workspace.create") {
-        const value = record3(payload);
-        if (typeof value.targetDeviceId !== "string" || typeof value.path !== "string") {
-          throw new ClientModeError("INVALID_MESSAGE", "A Host and Hermes project directory are required.");
-        }
-        return ok(await this.context.createCursorWorkspace(value.targetDeviceId, value.path, signal, "hermes"));
-      }
-      if (endpoint === "acp.workspaces.list") {
-        const value = record3(payload);
-        if (typeof value.targetDeviceId !== "string" || typeof value.backend !== "string" || value.backend.trim() === "") {
-          throw new ClientModeError("INVALID_MESSAGE", "A Host and ACP backend are required.");
-        }
-        return ok(await this.context.listCursorWorkspaces(value.targetDeviceId, signal, value.backend.trim()));
-      }
-      if (endpoint === "acp.workspace.open") {
-        const value = record3(payload);
-        if (typeof value.targetDeviceId !== "string" || typeof value.workspaceId !== "string" || typeof value.backend !== "string" || value.backend.trim() === "") {
-          throw new ClientModeError("INVALID_MESSAGE", "A Host, ACP backend, and Workspace are required.");
-        }
-        return ok(await this.context.openCursorWorkspace(value.targetDeviceId, value.workspaceId, signal, value.backend.trim()));
-      }
-      if (endpoint === "acp.workspace.create") {
-        const value = record3(payload);
-        if (typeof value.targetDeviceId !== "string" || typeof value.path !== "string" || typeof value.backend !== "string" || value.backend.trim() === "") {
-          throw new ClientModeError("INVALID_MESSAGE", "A Host, ACP backend, and project directory are required.");
-        }
-        return ok(await this.context.createCursorWorkspace(value.targetDeviceId, value.path, signal, value.backend.trim()));
-      }
-      const dynamicListMatch = /^([a-z0-9][a-z0-9_-]{0,31})\.workspaces\.list$/.exec(endpoint);
-      if (dynamicListMatch !== null) {
-        const value = record3(payload);
-        if (typeof value.targetDeviceId !== "string") throw new ClientModeError("INVALID_MESSAGE", "A Host is required.");
-        return ok(await this.context.listCursorWorkspaces(value.targetDeviceId, signal, dynamicListMatch[1]));
-      }
-      const dynamicOpenMatch = /^([a-z0-9][a-z0-9_-]{0,31})\.workspace\.open$/.exec(endpoint);
-      if (dynamicOpenMatch !== null) {
-        const value = record3(payload);
-        if (typeof value.targetDeviceId !== "string" || typeof value.workspaceId !== "string") {
-          throw new ClientModeError("INVALID_MESSAGE", `A Host and ${dynamicOpenMatch[1]} Workspace are required.`);
-        }
-        return ok(await this.context.openCursorWorkspace(value.targetDeviceId, value.workspaceId, signal, dynamicOpenMatch[1]));
-      }
-      const dynamicCreateMatch = /^([a-z0-9][a-z0-9_-]{0,31})\.workspace\.create$/.exec(endpoint);
-      if (dynamicCreateMatch !== null) {
-        const value = record3(payload);
-        if (typeof value.targetDeviceId !== "string" || typeof value.path !== "string") {
-          throw new ClientModeError("INVALID_MESSAGE", `A Host and ${dynamicCreateMatch[1]} project directory are required.`);
-        }
-        return ok(await this.context.createCursorWorkspace(value.targetDeviceId, value.path, signal, dynamicCreateMatch[1]));
-      }
-      if (endpoint === "workspace.selection.consume") {
-        const value = record3(payload);
-        if (typeof value.targetDeviceId !== "string" || typeof value.workspaceId !== "string") {
-          throw new ClientModeError("INVALID_MESSAGE", "A Host and Workspace are required.");
-        }
-        return ok(this.context.consumeWorkspaceSelection({
-          targetDeviceId: value.targetDeviceId,
-          workspaceId: value.workspaceId,
-          ...value.backend === "codex" || isValidAcpBackendId(value.backend) ? { backend: value.backend } : {},
-          ...typeof value.sessionId === "string" ? { sessionId: value.sessionId } : {}
-        }));
-      }
-      if (endpoint === "codex.call") {
-        const value = record3(payload);
-        if (typeof value.method !== "string" || !("params" in value)) {
-          throw new ClientModeError("INVALID_MESSAGE", "A Codex method and params are required.");
-        }
-        const remote = this.context.activeCodexRemote();
-        if (remote !== void 0) return ok(await new CodexRemoteClient(remote.client).request(value.method, value.params, signal));
-        const host = this.context.requireLocalCodex();
-        return ok(await host.codexCall(value, signal));
-      }
-      if (endpoint === "codex.probe") {
-        const local = this.context.localCodexAvailable();
-        let remoteSupported = false;
-        const remote = this.context.activeRemote();
-        if (remote !== void 0) {
-          try {
-            remote.features = await probeRemoteHostFeatures(remote.client, remote.clientVersion);
-            remoteSupported = remote.features.codex;
-          } catch (error62) {
-            if (!local) throw error62;
-          }
-        }
-        return ok({ supported: local || remoteSupported, local, remote: remoteSupported });
-      }
-      if (endpoint === "codex.respond") {
-        const value = record3(payload);
-        const remote = this.context.activeCodexRemote();
-        if (remote !== void 0) return ok(await remote.client.rpc("codex.app.respond", value, signal));
-        const host = this.context.requireLocalCodex();
-        return ok(await host.codexRespond(value, signal));
-      }
-      if (endpoint === "plugin.route") {
-        const value = record3(payload);
-        if (typeof value.route !== "string" || !isAllowedPluginRoute(value.route)) {
-          throw new ClientModeError("INVALID_MESSAGE", "A valid plugin route is required.");
-        }
-        if (value.route === "api/session/uploadFileBinary" && (typeof value.targetDeviceId !== "string" || this.context.activeRemote()?.target.deviceId !== value.targetDeviceId)) {
-          throw new ClientModeError("REMOTE_NOT_CONNECTED", "The selected upload Host changed. Select the file again.");
-        }
-        if (!isRecord(value.body)) throw new ClientModeError("INVALID_MESSAGE", "A plugin route body object is required.");
-        return ok(await this.context.pluginRoute(value.route, value.body, signal));
-      }
-      if (endpoint === "codex.stream.open") return ok(await this.context.openCodexStream(payload, signal));
-      if (endpoint === "codex.stream.next") return ok(await this.context.nextCodexFrames(payload, signal));
-      if (endpoint === "codex.stream.close") return ok(await this.context.closeCodexStream(payload));
-      if (endpoint === "host.account.login") {
-        if (this.context.host === void 0) throw new ClientModeError("METHOD_NOT_ALLOWED", "This plugin is not running as a Host.");
-        const value = record3(payload);
-        if (typeof value.email !== "string" || typeof value.password !== "string") {
-          throw new ClientModeError("INVALID_MESSAGE", "Email and password are required.");
-        }
-        return ok(await this.context.host.authorizeHostWithAccount(value.email, value.password, readAccountVerification(value.verification)));
-      }
-      if (endpoint === "host.authorization.set") {
-        const value = record3(payload);
-        if (typeof value.enabled !== "boolean") {
-          throw new ClientModeError("INVALID_MESSAGE", "Host authorization state is required.");
-        }
-        return ok(await this.context.setHostAuthorization(value.enabled));
-      }
-      if (endpoint === "host.registration-code.submit") {
-        if (this.context.host === void 0) throw new ClientModeError("METHOD_NOT_ALLOWED", "This plugin is not running as a Host.");
-        const value = record3(payload);
-        if (typeof value.code !== "string" || value.code.trim() === "") {
-          throw new ClientModeError("INVALID_MESSAGE", "A Host registration code is required.");
-        }
-        return ok(await this.context.host.authorizeHostWithCode(value.code));
-      }
-      if (endpoint === "mode.set") {
-        const value = record3(payload);
-        if (value.mode !== "local" && value.mode !== "remote") throw new ClientModeError("INVALID_MESSAGE", "Mode must be local or remote.");
-        return ok(await this.context.setMode(value.mode, typeof value.targetDeviceId === "string" ? value.targetDeviceId : void 0, signal));
-      }
-      throw new ClientModeError("METHOD_NOT_FOUND", "The remote-mode control method does not exist.");
+      return ok(await handler(payload, signal));
     } catch (error62) {
       return fail(error62);
     }
@@ -105131,6 +105108,9 @@ var CodexRemoteDomain = class {
       throw new RpcError("CODEX_THREAD_UNAVAILABLE", "The CodeX thread is not available.");
     }
   }
+  hasFullWorkspaceAccess(connectionId, threadId) {
+    return this.isAvailable() && this.peers.has(connectionId) && this.permissionPresets.get(threadId) === "danger-full-access";
+  }
   /** Host-level workspace lookup (independent of a specific peer connection) for turn-diff capture. */
   async resolveThreadWorkspaceForHost(threadId) {
     if (this.closed) return void 0;
@@ -109521,7 +109501,12 @@ var WorkspaceBridge = class {
     signal.throwIfAborted();
     const directory = endpoint === "workspaceFiles/list";
     const temp = directory ? void 0 : await tmpFileRoot(path, root2);
-    const target3 = await this.safePath(temp?.root ?? root2, temp?.path ?? path, directory);
+    const outside = temp === void 0 && ["workspaceFiles/stat", "workspaceFiles/read", "workspaceFiles/readBytes", "workspaceFiles/readAll"].includes(endpoint) && isAbsolute7(path) && !path.includes("\0") && !path.split(/[\\/]/u).includes("..") && (process.platform !== "win32" || /^[a-z]:[/\\][^:]*$/iu.test(path)) && isPathOutside2(relative4(root2, path)) && this.scope.canReadOutside?.(sessionId) === true;
+    const target3 = await this.safePath(temp?.root ?? (outside ? parse4(path).root : root2), temp?.path ?? path, directory);
+    signal.throwIfAborted();
+    if (outside && this.scope.canReadOutside?.(sessionId) !== true) {
+      throw this.scopeError("WORKSPACE_PATH_DENIED", "The requested workspace path is outside the workspace.", { reason: "outside-root" });
+    }
     try {
       if (endpoint === "workspaceFiles/list") {
         const entries = await readdir4(target3, { withFileTypes: true });
@@ -109538,6 +109523,7 @@ var WorkspaceBridge = class {
       const absolutePath = target3;
       const version2 = `${info.mtimeMs}:${info.size}`;
       if (endpoint === "workspaceFiles/stat") {
+        if (outside && !info.isFile()) throw this.scopeError("WORKSPACE_PATH_DENIED", "The requested workspace path is not a regular file.", { reason: "not-regular-file" });
         return { ok: true, value: { absolutePath, version: version2, bytes: info.size } };
       }
       if (!info.isFile()) throw this.scopeError("WORKSPACE_PATH_DENIED", "The requested workspace path is not a regular file.", { reason: "not-regular-file" });
@@ -113899,7 +113885,7 @@ var CATCH_UP_SESSION_UPDATES = /* @__PURE__ */ new Set([
 var CachedBinaryUnavailableError = class extends CursorAcpError {
 };
 var AcpRemoteGateway = class {
-  constructor(config2, logger2, createAcp, restartDelaysMs = DEFAULT_RESTART_DELAYS_MS2, terminalEnabled = () => false, terminalSpawner, workspaceStore = new AcpWorkspaceStore(), detachedApprovalGraceSec = DEFAULT_DETACHED_APPROVAL_GRACE_SEC, attention, detachedApprovalBudget = new DetachedApprovalBudget(), turnDiff, probeCache) {
+  constructor(config2, logger2, createAcp, restartDelaysMs = DEFAULT_RESTART_DELAYS_MS2, terminalEnabled = () => false, terminalSpawner, workspaceStore = new AcpWorkspaceStore(), detachedApprovalGraceSec = DEFAULT_DETACHED_APPROVAL_GRACE_SEC, attention, detachedApprovalBudget = new DetachedApprovalBudget(), turnDiff, probeCache, fullAccessPresetEnabled) {
     this.config = config2;
     this.logger = logger2;
     this.restartDelaysMs = restartDelaysMs;
@@ -113910,6 +113896,7 @@ var AcpRemoteGateway = class {
     this.detachedApprovalBudget = detachedApprovalBudget;
     this.turnDiff = turnDiff;
     this.probeCache = probeCache;
+    this.fullAccessPresetEnabled = fullAccessPresetEnabled;
     this.detachedApprovalGraceMs = clampDetachedApprovalGraceSec(detachedApprovalGraceSec) * 1e3;
     this.customCreateAcp = createAcp !== void 0;
     this.createAcp = createAcp ?? ((binary, targetLogger, backend) => {
@@ -114108,6 +114095,10 @@ var AcpRemoteGateway = class {
       return session2.cwd;
     }, this.terminalEnabled, this.workspaceState, this.terminalSpawner, {
       domain: "ACP",
+      canReadOutside: (rawId) => {
+        const parsed = parsePublicSessionId(rawId, true);
+        return parsed !== void 0 && this.fullAccessPresetEnabled?.() === true && this.sessionBackends.get(parsed.nativeId) === parsed.backend && this.sessionPermissions.get(parsed.nativeId) === "danger-full-access" && this.peers.get(context.connectionId) === bridge && this.sessionOwners.get(parsed.nativeId) === context.connectionId;
+      },
       owns: (value) => typeof value === "string" && parsePublicSessionId(value) !== void 0,
       parse: (value) => typeof value === "string" && parsePublicSessionId(value, true) !== void 0 ? { sessionId: value, nativeId: value } : void 0
     });
@@ -124700,14 +124691,18 @@ function errorText(error62) {
 
 // packages/plugin/src/codex-workspace-bridge.ts
 var CodexWorkspaceBridge = class extends WorkspaceBridge {
-  constructor(resolveCwd, terminalEnabled, state2 = new WorkspaceBridgeState(), spawnTerminal = pipeTerminalSpawner()) {
+  constructor(resolveCwd, terminalEnabled, state2 = new WorkspaceBridgeState(), spawnTerminal = pipeTerminalSpawner(), canReadOutside) {
     super(resolveCwd, terminalEnabled, state2, spawnTerminal, {
       parse: (value) => {
         const parsed = parseCodexSessionId(value);
         return parsed ? { sessionId: parsed.sessionId, nativeId: parsed.threadId } : void 0;
       },
       domain: "CODEX",
-      owns: (value) => typeof value === "string" && value.startsWith("codex:")
+      owns: (value) => typeof value === "string" && value.startsWith("codex:"),
+      canReadOutside: (sessionId) => {
+        const parsed = parseCodexSessionId(sessionId);
+        return parsed !== void 0 && canReadOutside?.(parsed.threadId) === true;
+      }
     });
   }
   isCodeXScope(value) {
@@ -124774,7 +124769,8 @@ var HostPluginRuntime = class {
       this.attention,
       this.detachedApprovalBudget,
       this.turnDiff,
-      this.probeCache
+      this.probeCache,
+      fullAccessPresetEnabled
     );
     this.compactionOperations = new RemoteCompactionOperations(async (sessionId, signal) => {
       const gateway = this.localGateway?.createPeer?.() ?? this.localGateway;
@@ -124827,7 +124823,8 @@ var HostPluginRuntime = class {
           (threadId, signal) => this.codex.resolveThreadWorkspace(context.connectionId, threadId),
           () => this.terminalEnabled,
           this.codexWorkspaceState,
-          this.terminalSpawner
+          this.terminalSpawner,
+          (threadId) => fullAccessPresetEnabled?.() === true && this.codex.hasFullWorkspaceAccess(context.connectionId, threadId)
         ),
         workspaceUploadRootResolver(
           peerGateway,

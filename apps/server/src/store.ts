@@ -1,8 +1,32 @@
 import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { mkdir, rename, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { accountDeviceDescriptorSchema, type AccountDeviceDescriptor } from '@dsh-remote/protocol'
 import { z } from 'zod'
+
+const TOKEN_SERIALIZE_CHUNK_SIZE = 512
+const TOUCH_DEBOUNCE_MS = 250
+const SAFE_ERROR_NAME = /^[A-Za-z][A-Za-z0-9]{0,31}$/
+const SAFE_ERROR_CODE = /^[A-Z0-9_]{1,32}$/
+
+export function redactPersistError(error: unknown): { errorName: string; errorCode?: string } {
+  let errorName = 'Error'
+  try {
+    const name = error instanceof Error ? error.name : undefined
+    if (typeof name === 'string' && SAFE_ERROR_NAME.test(name)) errorName = name
+  } catch {
+    errorName = 'Error'
+  }
+  let errorCode: string | undefined
+  try {
+    const code = (error as { code?: unknown } | null | undefined)?.code
+    if (typeof code === 'string' && SAFE_ERROR_CODE.test(code)) errorCode = code
+  } catch {
+    errorCode = undefined
+  }
+  return errorCode !== undefined ? { errorName, errorCode } : { errorName }
+}
 
 export class ApiError extends Error {
   constructor(readonly code: string, readonly status = 400) { super(code) }
@@ -31,6 +55,13 @@ type SavedDevice = z.infer<typeof savedDeviceSchema> & { account: string }
 type SavedToken = z.infer<typeof tokenSchema> & { account: string }
 type AccountRecord = z.infer<typeof accountSchema>
 export interface AccountInfo { email: string; isAdmin: boolean; createdAt: number; deviceCount: number }
+// In-memory state is always normalized (constructor fills any missing
+// account fields), so devices/tokens here carry a definite account even
+// though the on-disk schema keeps it optional for older files.
+type StateV2 = { version: 2; accounts: Record<string, AccountRecord>; devices: Record<string, SavedDevice>; tokens: Record<string, SavedToken> }
+type SaveSnapshot = { devices?: Record<string, SavedDevice>; tokens?: Record<string, SavedToken> }
+type SaveOptions = { fromTouchTimer?: boolean }
+type IssuedTokens = { accessToken: string; refreshToken: string; accessTokenExpiresAt: number; refreshTokenExpiresAt: number }
 
 // Domain-separated HMACs keyed by the presented bearer, NOT its stored digest.
 // The nonce alone cannot recover credentials from a copy of state.json.
@@ -68,10 +99,24 @@ function verifierMatches(password: string, record: AccountRecord): boolean {
  * the first admin account when the store has no accounts at all. Once
  * accounts exist, the environment values are ignored — changing them must
  * never wipe devices or tokens.
+ *
+ * Persistence (upstream #845, adapted to the v2 multi-account state):
+ * durable mutations run serialized through a write queue and persist via a
+ * chunked async save; the snapshot a save writes is built before the write
+ * and committed to memory only after it succeeds, so a failed write leaves
+ * the previous tokens usable both in memory and after restart. Auth is
+ * re-validated inside the queue via the `authorize` callbacks callers pass.
  */
 export class Store {
-  private state: z.infer<typeof stateSchemaV2>
+  private state: StateV2
+  private writeQueue: Promise<void> = Promise.resolve()
+  private touchTimer: ReturnType<typeof setTimeout> | undefined
+  private touchDirty = false
   onInvalidate: (id: string) => void = () => {}
+  onPersistError: (error: unknown) => void = error => {
+    const { errorName, errorCode } = redactPersistError(error)
+    console.error('Store background save failed:', errorCode ? `${errorName} (${errorCode})` : errorName)
+  }
   constructor(private readonly file: string, private readonly bootstrapAccount: string, bootstrapPassword: string) {
     const raw = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : undefined
     if (raw === undefined) {
@@ -84,7 +129,7 @@ export class Store {
     } else {
       const v2 = stateSchemaV2.safeParse(raw)
       if (v2.success) {
-        this.state = v2.data as z.infer<typeof stateSchemaV2>
+        this.state = v2.data as unknown as StateV2
       } else {
         const v1 = stateSchemaV1.parse(raw)
         const createdAt = Date.now()
@@ -106,13 +151,83 @@ export class Store {
         if (!t.account) t.account = this.state.devices[t.deviceId]?.account ?? Object.keys(this.state.accounts)[0]!
       }
     }
-    this.save()
+    this.saveSync()
   }
-  private save(): void {
+  private saveSync(): void {
     mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 })
     const tmp = `${this.file}.tmp`
     writeFileSync(tmp, JSON.stringify(this.state), { mode: 0o600 })
     renameSync(tmp, this.file)
+  }
+  private save(snapshot?: SaveSnapshot, options?: SaveOptions): Promise<void> {
+    return this.saveAsync(snapshot, options)
+  }
+  private enqueue<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.writeQueue.then(fn, fn)
+    this.writeQueue = run.then(() => undefined, () => undefined)
+    return run
+  }
+  private scheduleTouchFlush(): void {
+    if (this.touchTimer) return
+    this.touchTimer = setTimeout(() => {
+      this.touchTimer = undefined
+      if (!this.touchDirty) return
+      this.enqueue(async () => {
+        if (!this.touchDirty) return
+        await this.save(undefined, { fromTouchTimer: true })
+      }).catch(error => {
+        this.onPersistError(error)
+      })
+    }, TOUCH_DEBOUNCE_MS)
+    this.touchTimer.unref()
+  }
+  private async saveAsync(snapshot?: SaveSnapshot, options?: SaveOptions): Promise<void> {
+    const hadPendingTouch = this.touchDirty
+    const hadPendingTimer = this.touchTimer !== undefined
+    if (this.touchTimer) {
+      clearTimeout(this.touchTimer)
+      this.touchTimer = undefined
+    }
+    this.touchDirty = false
+    try {
+      const devices = snapshot?.devices ?? this.state.devices
+      const tokens = snapshot?.tokens ?? this.state.tokens
+      // V2 header: accounts table replaces the single-account salt/verifier.
+      const header = JSON.stringify({
+        version: this.state.version,
+        accounts: this.state.accounts,
+        devices,
+      })
+      const tokenKeys = Object.keys(tokens)
+      const parts: string[] = [header.slice(0, -1), ',"tokens":{']
+      for (let i = 0; i < tokenKeys.length; i += TOKEN_SERIALIZE_CHUNK_SIZE) {
+        if (i > 0) await new Promise<void>(resolve => setImmediate(resolve))
+        const end = Math.min(i + TOKEN_SERIALIZE_CHUNK_SIZE, tokenKeys.length)
+        const chunk: string[] = []
+        for (let j = i; j < end; j++) {
+          const key = tokenKeys[j]!
+          const value = tokens[key]
+          if (value === undefined) continue
+          chunk.push(`${JSON.stringify(key)}:${JSON.stringify(value)}`)
+        }
+        if (chunk.length > 0) {
+          if (parts.length > 2) parts.push(',')
+          parts.push(chunk.join(','))
+        }
+      }
+      parts.push('}}')
+      const payload = parts.join('')
+      await mkdir(dirname(this.file), { recursive: true, mode: 0o700 })
+      const tmp = `${this.file}.tmp`
+      await writeFile(tmp, payload, { mode: 0o600 })
+      await rename(tmp, this.file)
+    } catch (error) {
+      if (hadPendingTouch) {
+        this.touchDirty = true
+        if (hadPendingTimer && !options?.fromTouchTimer) this.scheduleTouchFlush()
+      }
+      throw error
+    }
   }
 
   // -- accounts -----------------------------------------------------------
@@ -133,34 +248,63 @@ export class Store {
       deviceCount: Object.values(this.state.devices).filter(d => !d.revoked && d.account === email).length,
     }))
   }
-  createAccount(email: string, password: string, isAdmin = false): { email: string; isAdmin: boolean } {
-    const key = email.trim()
-    if (password.length < 12) throw new ApiError('INVALID_MESSAGE', 400)
-    if (Object.hasOwn(this.state.accounts, key)) throw new ApiError('ACCOUNT_EXISTS', 409)
-    const salt = secret()
-    this.state.accounts[key] = { salt, verifier: verifierFor(password, salt), isAdmin, createdAt: Date.now() }
-    this.save()
-    return { email: key, isAdmin }
+  async createAccount(email: string, password: string, isAdmin = false): Promise<{ email: string; isAdmin: boolean }> {
+    return this.enqueue(async () => {
+      const key = email.trim()
+      if (password.length < 12) throw new ApiError('INVALID_MESSAGE', 400)
+      if (Object.hasOwn(this.state.accounts, key)) throw new ApiError('ACCOUNT_EXISTS', 409)
+      const salt = secret()
+      this.state.accounts[key] = { salt, verifier: verifierFor(password, salt), isAdmin, createdAt: Date.now() }
+      await this.save()
+      return { email: key, isAdmin }
+    })
   }
-  changePassword(email: string, newPassword: string): void {
-    const key = email.trim()
-    const record = this.state.accounts[key]
-    if (!record) throw new ApiError('ACCOUNT_NOT_FOUND', 404)
-    if (newPassword.length < 12) throw new ApiError('INVALID_MESSAGE', 400)
-    const salt = secret()
-    record.salt = salt
-    record.verifier = verifierFor(newPassword, salt)
-    this.save()
+  async changePassword(email: string, newPassword: string): Promise<void> {
+    return this.enqueue(async () => {
+      const key = email.trim()
+      const record = this.state.accounts[key]
+      if (!record) throw new ApiError('ACCOUNT_NOT_FOUND', 404)
+      if (newPassword.length < 12) throw new ApiError('INVALID_MESSAGE', 400)
+      const salt = secret()
+      record.salt = salt
+      record.verifier = verifierFor(newPassword, salt)
+      await this.save()
+    })
   }
-  deleteAccount(email: string, callerEmail: string): void {
-    const key = email.trim()
-    if (!Object.hasOwn(this.state.accounts, key)) throw new ApiError('ACCOUNT_NOT_FOUND', 404)
-    if (key === callerEmail.trim()) throw new ApiError('ACCOUNT_DELETE_FORBIDDEN', 403)
-    const admins = Object.values(this.state.accounts).filter(a => a.isAdmin)
-    if (this.state.accounts[key]!.isAdmin && admins.length <= 1) throw new ApiError('LAST_ADMIN', 409)
-    for (const d of Object.values(this.state.devices)) if (d.account === key) { d.revoked = true; this.invalidate(d.descriptor.deviceId) }
-    delete this.state.accounts[key]
-    this.save()
+  async deleteAccount(email: string, callerEmail: string): Promise<void> {
+    return this.enqueue(async () => {
+      const key = email.trim()
+      if (!Object.hasOwn(this.state.accounts, key)) throw new ApiError('ACCOUNT_NOT_FOUND', 404)
+      if (key === callerEmail.trim()) throw new ApiError('ACCOUNT_DELETE_FORBIDDEN', 403)
+      const admins = Object.values(this.state.accounts).filter(a => a.isAdmin)
+      if (this.state.accounts[key]!.isAdmin && admins.length <= 1) throw new ApiError('LAST_ADMIN', 409)
+      // Revoke the account's devices without calling the public invalidate()
+      // (it enqueues, which would deadlock inside this queue task): build
+      // the candidate state here, persist it, then commit in memory.
+      const deviceIds = Object.values(this.state.devices)
+        .filter(d => d.account === key).map(d => d.descriptor.deviceId)
+      const deviceIdSet = new Set(deviceIds)
+      const candidateDevices: Record<string, SavedDevice> = { ...this.state.devices }
+      for (const id of deviceIds) {
+        const d = candidateDevices[id]
+        if (d) candidateDevices[id] = { ...d, revoked: true }
+      }
+      const candidateTokens: Record<string, SavedToken> = {}
+      for (const [k, v] of Object.entries(this.state.tokens)) {
+        if (!deviceIdSet.has(v.deviceId) && v.account !== key) candidateTokens[k] = v
+      }
+      await this.save({ devices: candidateDevices, tokens: candidateTokens })
+      for (const id of deviceIds) {
+        const d = this.state.devices[id]
+        if (d) d.revoked = true
+      }
+      this.state.tokens = candidateTokens
+      delete this.state.accounts[key]
+      // The account row itself was removed after the save above, so persist
+      // once more to make the deletion durable.
+      await this.save()
+      for (const id of deviceIds) this.onInvalidate(id)
+    })
   }
 
   // -- devices ------------------------------------------------------------
@@ -179,36 +323,76 @@ export class Store {
   // Fork signature keeps the owning account as 2nd arg; upstream #835's
   // allowExisting option is the 3rd arg. Cross-device identityKey reuse is
   // scoped to the same account (upstream checks globally, which would leak
-  // another account's key existence across accounts).
-  register(descriptor: AccountDeviceDescriptor, account?: string, options?: { allowExisting?: boolean }): ReturnType<Store['issue']> {
-    const owner = account ?? this.bootstrapAccount
-    const allowExisting = options?.allowExisting ?? true
-    const old = Object.hasOwn(this.state.devices, descriptor.deviceId) ? this.state.devices[descriptor.deviceId] : undefined
-    if (old?.revoked) throw new ApiError('DEVICE_REVOKED', 403)
-    if (old && !allowExisting) throw new ApiError('INVALID_MESSAGE', 409)
-    if (old && (old.account !== owner || old.descriptor.identityKey !== descriptor.identityKey || old.descriptor.role !== descriptor.role)) throw new ApiError('PEER_IDENTITY_MISMATCH', 409)
-    if (Object.values(this.state.devices).some(d => d.account === owner && d.descriptor.deviceId !== descriptor.deviceId && d.descriptor.identityKey === descriptor.identityKey)) {
-      throw new ApiError(allowExisting ? 'PEER_IDENTITY_MISMATCH' : 'INVALID_MESSAGE', 409)
-    }
-    if (!old && this.list(owner).length >= 256) throw new ApiError('RATE_LIMITED', 429)
-    if (old) {
-      this.state.devices[descriptor.deviceId] = { descriptor, revoked: false, lastSeenAt: old.lastSeenAt, account: owner }
-      this.invalidate(descriptor.deviceId)
-      return this.issue(descriptor.deviceId, owner)
-    }
-    this.state.devices[descriptor.deviceId] = { descriptor, revoked: false, lastSeenAt: 0, account: owner }
-    try {
-      return this.issue(descriptor.deviceId, owner)
-    } catch (error) {
-      delete this.state.devices[descriptor.deviceId]
-      throw error
-    }
+  // another account's key existence across accounts). #845 made this async
+  // and serialized: auth is re-validated inside the queue via `authorize`.
+  async register(descriptor: AccountDeviceDescriptor, account?: string, options?: { allowExisting?: boolean; authorize?: () => void }): Promise<IssuedTokens> {
+    return this.enqueue(async () => {
+      options?.authorize?.()
+      const owner = account ?? this.bootstrapAccount
+      const allowExisting = options?.allowExisting ?? true
+      const old = Object.hasOwn(this.state.devices, descriptor.deviceId) ? this.state.devices[descriptor.deviceId] : undefined
+      if (old?.revoked) throw new ApiError('DEVICE_REVOKED', 403)
+      if (old && !allowExisting) throw new ApiError('INVALID_MESSAGE', 409)
+      if (old && (old.account !== owner || old.descriptor.identityKey !== descriptor.identityKey || old.descriptor.role !== descriptor.role)) throw new ApiError('PEER_IDENTITY_MISMATCH', 409)
+      if (Object.values(this.state.devices).some(d => d.account === owner && d.descriptor.deviceId !== descriptor.deviceId && d.descriptor.identityKey === descriptor.identityKey)) {
+        throw new ApiError(allowExisting ? 'PEER_IDENTITY_MISMATCH' : 'INVALID_MESSAGE', 409)
+      }
+      if (!old && this.list(owner).length >= 256) throw new ApiError('RATE_LIMITED', 429)
+      const oldLastSeenAt = old?.lastSeenAt ?? 0
+      const oldClientVersion = old?.descriptor.clientVersion
+      const oldHarnessVersion = old?.descriptor.role === 'host' ? old.descriptor.harnessVersion : undefined
+      const candidateDevice: SavedDevice = { descriptor: { ...descriptor }, revoked: false, lastSeenAt: oldLastSeenAt, account: owner }
+      const candidateDevices: Record<string, SavedDevice> = { ...this.state.devices, [descriptor.deviceId]: candidateDevice }
+      const { tokens: candidateTokens, issued } = this.prepareIssue(
+        descriptor.deviceId,
+        owner,
+        undefined,
+        undefined,
+        old ? descriptor.deviceId : undefined,
+      )
+      await this.save({ devices: candidateDevices, tokens: candidateTokens })
+      const committedDescriptor: AccountDeviceDescriptor = { ...descriptor }
+      let committedLastSeenAt = oldLastSeenAt
+      if (old) {
+        committedLastSeenAt = Math.max(oldLastSeenAt, old.lastSeenAt)
+        if (old.descriptor.clientVersion !== oldClientVersion) {
+          committedDescriptor.clientVersion = old.descriptor.clientVersion
+        }
+        if (old.descriptor.role === 'host' && committedDescriptor.role === 'host' && old.descriptor.harnessVersion !== oldHarnessVersion) {
+          committedDescriptor.harnessVersion = old.descriptor.harnessVersion
+        }
+      }
+      this.state.devices[descriptor.deviceId] = {
+        descriptor: committedDescriptor,
+        revoked: false,
+        lastSeenAt: committedLastSeenAt,
+        account: owner,
+      }
+      this.state.tokens = candidateTokens
+      if (old) this.onInvalidate(descriptor.deviceId)
+      return issued
+    })
   }
-  private issue(deviceId: string, account: string, refreshTokenExpiresAt = Date.now() + 30 * 86400_000, previous?: { token: string; record: z.infer<typeof tokenSchema> }) {
-    const tokens = { ...this.state.tokens }
-    for (const [key, value] of Object.entries(tokens)) if (value.expires <= Date.now()) delete tokens[key]
-    if (Object.keys(tokens).length + 2 > 16384) throw new ApiError('RATE_LIMITED', 429)
-    const accessTokenExpiresAt = Date.now() + 60 * 60_000
+  private prepareIssue(
+    deviceId: string,
+    account: string,
+    refreshTokenExpiresAt = Date.now() + 30 * 86400_000,
+    previous?: { token: string; record: SavedToken },
+    excludeDeviceId?: string,
+  ): { tokens: Record<string, SavedToken>; issued: IssuedTokens } {
+    const now = Date.now()
+    const tokens: Record<string, SavedToken> = {}
+    let tokenCount = 0
+    for (const key in this.state.tokens) {
+      if (!Object.hasOwn(this.state.tokens, key)) continue
+      const value = this.state.tokens[key]!
+      if (value.expires <= now) continue
+      if (excludeDeviceId && value.deviceId === excludeDeviceId) continue
+      tokens[key] = value
+      tokenCount++
+    }
+    if (tokenCount + 2 > 16384) throw new ApiError('RATE_LIMITED', 429)
+    const accessTokenExpiresAt = now + 60 * 60_000
     const nonce = secret()
     const { accessToken, refreshToken } = previous
       ? successor(previous.token, nonce, deviceId)
@@ -218,12 +402,7 @@ export class Store {
     }
     tokens[hash(accessToken)] = { kind: 'access', deviceId, account, expires: accessTokenExpiresAt, used: false }
     tokens[hash(refreshToken)] = { kind: 'refresh', deviceId, account, expires: refreshTokenExpiresAt, used: false }
-    const before = this.state.tokens
-    this.state.tokens = tokens
-    // Commit consumption, recovery metadata and the successor together. A failed
-    // write must leave the previous token usable both in memory and after restart.
-    try { this.save() } catch (error) { this.state.tokens = before; throw error }
-    return { accessToken, refreshToken, accessTokenExpiresAt, refreshTokenExpiresAt }
+    return { tokens, issued: { accessToken, refreshToken, accessTokenExpiresAt, refreshTokenExpiresAt } }
   }
   authenticate(token: string): SavedDevice {
     const record = this.state.tokens[hash(token)]
@@ -233,45 +412,101 @@ export class Store {
     if (record.account !== device.account) throw new ApiError('AUTH_INVALID', 401)
     return device
   }
-  refresh(deviceId: string, token: string) {
-    const device = this.get(deviceId)
-    const record = this.state.tokens[hash(token)]
-    if (!record || record.kind !== 'refresh' || record.deviceId !== deviceId || record.account !== device.account) throw new ApiError('AUTH_INVALID', 401)
-    if (record.expires <= Date.now()) throw new ApiError('TOKEN_EXPIRED', 401)
-    if (!record.used) return this.issue(deviceId, device.account, record.expires, { token, record })
-    // Legacy consumed tokens have no recovery record. Reject them without
-    // invalidating credentials that may already be in use by this device.
-    if (!record.recovery) throw new ApiError('AUTH_INVALID', 401)
-    const pair = successor(token, record.recovery.nonce, deviceId)
-    const next = this.state.tokens[hash(pair.refreshToken)]
-    if (!next || next.kind !== 'refresh' || next.deviceId !== deviceId || next.account !== device.account || next.expires !== record.expires) {
-      throw new ApiError('INTERNAL_ERROR', 503)
-    }
-    if (next.used) throw new ApiError('AUTH_INVALID', 401)
-    const access = this.state.tokens[hash(pair.accessToken)]
-    if (access ? access.kind !== 'access' || access.deviceId !== deviceId || access.account !== device.account || access.expires !== record.recovery.accessExpires
-      : record.recovery.accessExpires > Date.now()) throw new ApiError('INTERNAL_ERROR', 503)
-    // Return the original expiry, including an expired access bearer. The
-    // recovered, still-valid refresh token can then rotate normally.
-    return { ...pair, accessTokenExpiresAt: record.recovery.accessExpires, refreshTokenExpiresAt: next.expires }
+  async refresh(deviceId: string, token: string): Promise<IssuedTokens> {
+    return this.enqueue(async () => {
+      const device = this.get(deviceId)
+      const record = this.state.tokens[hash(token)]
+      if (!record || record.kind !== 'refresh' || record.deviceId !== deviceId || record.account !== device.account) throw new ApiError('AUTH_INVALID', 401)
+      if (record.expires <= Date.now()) throw new ApiError('TOKEN_EXPIRED', 401)
+      if (!record.used) {
+        const { tokens: candidateTokens, issued } = this.prepareIssue(deviceId, device.account, record.expires, { token, record })
+        // Commit consumption, recovery metadata and the successor together. A failed
+        // write must leave the previous token usable both in memory and after restart.
+        await this.save({ tokens: candidateTokens })
+        this.state.tokens = candidateTokens
+        return issued
+      }
+      // Legacy consumed tokens have no recovery record. Reject them without
+      // invalidating credentials that may already be in use by this device.
+      if (!record.recovery) throw new ApiError('AUTH_INVALID', 401)
+      const pair = successor(token, record.recovery.nonce, deviceId)
+      const next = this.state.tokens[hash(pair.refreshToken)]
+      if (!next || next.kind !== 'refresh' || next.deviceId !== deviceId || next.account !== device.account || next.expires !== record.expires) {
+        throw new ApiError('INTERNAL_ERROR', 503)
+      }
+      if (next.used) throw new ApiError('AUTH_INVALID', 401)
+      const access = this.state.tokens[hash(pair.accessToken)]
+      if (access ? access.kind !== 'access' || access.deviceId !== deviceId || access.account !== device.account || access.expires !== record.recovery.accessExpires
+        : record.recovery.accessExpires > Date.now()) throw new ApiError('INTERNAL_ERROR', 503)
+      // Return the original expiry, including an expired access bearer. The
+      // recovered, still-valid refresh token can then rotate normally.
+      return { ...pair, accessTokenExpiresAt: record.recovery.accessExpires, refreshTokenExpiresAt: next.expires }
+    })
   }
-  invalidate(deviceId: string, account?: string): void {
-    for (const [key, value] of Object.entries(this.state.tokens)) {
-      if (value.deviceId === deviceId && (account === undefined || value.account === account)) delete this.state.tokens[key]
-    }
-    this.onInvalidate(deviceId)
-    this.save()
+  async invalidate(deviceId: string, account?: string): Promise<void> {
+    await this.enqueue(async () => {
+      const candidateTokens: Record<string, SavedToken> = {}
+      for (const key in this.state.tokens) {
+        if (!Object.hasOwn(this.state.tokens, key)) continue
+        const value = this.state.tokens[key]!
+        if (value.deviceId !== deviceId) candidateTokens[key] = value
+        else if (account !== undefined && value.account !== account) candidateTokens[key] = value
+      }
+      await this.save({ tokens: candidateTokens })
+      this.state.tokens = candidateTokens
+      this.onInvalidate(deviceId)
+    })
   }
-  revoke(id: string, account?: string): void { this.get(id, account).revoked = true; this.invalidate(id, account) }
-  rename(id: string, name: string, account?: string): void {
-    this.get(id, account).descriptor.name = name
-    this.save()
+  async revoke(id: string, account?: string, options?: { authorize?: () => void }): Promise<void> {
+    await this.enqueue(async () => {
+      options?.authorize?.()
+      const device = this.get(id, account)
+      const candidateDevices: Record<string, SavedDevice> = { ...this.state.devices, [id]: { ...device, revoked: true } }
+      const candidateTokens: Record<string, SavedToken> = {}
+      for (const key in this.state.tokens) {
+        if (!Object.hasOwn(this.state.tokens, key)) continue
+        const value = this.state.tokens[key]!
+        if (value.deviceId !== id) candidateTokens[key] = value
+      }
+      await this.save({ devices: candidateDevices, tokens: candidateTokens })
+      device.revoked = true
+      this.state.tokens = candidateTokens
+      this.onInvalidate(id)
+    })
+  }
+  async rename(id: string, name: string, account?: string, options?: { authorize?: () => void }): Promise<SavedDevice> {
+    return this.enqueue(async () => {
+      options?.authorize?.()
+      const device = this.get(id, account)
+      const candidateDevices: Record<string, SavedDevice> = {
+        ...this.state.devices,
+        [id]: { ...device, descriptor: { ...device.descriptor, name } },
+      }
+      await this.save({ devices: candidateDevices })
+      device.descriptor.name = name
+      return { ...device, descriptor: { ...device.descriptor } }
+    })
   }
   touch(id: string, account?: string, clientVersion?: string, harnessVersion?: string): void {
     const d = this.get(id, account)
     d.lastSeenAt = Date.now()
     if (clientVersion) d.descriptor.clientVersion = clientVersion.slice(0, 64)
     if (d.descriptor.role === 'host' && harnessVersion) d.descriptor.harnessVersion = harnessVersion.slice(0, 64)
-    this.save()
+    this.touchDirty = true
+    this.scheduleTouchFlush()
+  }
+  async flush(): Promise<void> {
+    while (true) {
+      await this.writeQueue
+      if (this.touchTimer) {
+        clearTimeout(this.touchTimer)
+        this.touchTimer = undefined
+      }
+      if (!this.touchDirty) return
+      await this.enqueue(async () => {
+        if (!this.touchDirty) return
+        await this.save()
+      })
+    }
   }
 }
