@@ -1,3 +1,4 @@
+import { execFileCommand } from '../acp/windows-spawn.js'
 import { randomUUID } from 'node:crypto'
 import { accessSync, constants, existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { access, readdir, readFile, realpath, stat } from 'node:fs/promises'
@@ -43,6 +44,7 @@ import {
 } from './app-server.js'
 import {
   isThreadMutation,
+  codexThreadGoal,
   parseCodexCall,
   threadIdFromParams,
   type AllowedCodexAppMethod,
@@ -632,6 +634,21 @@ export class CodexRemoteDomain {
       }
       return sanitizeCodexThreadReadResult(result)
     }
+    if (call.method === 'thread/goal/get' || call.method === 'thread/goal/set' || call.method === 'thread/goal/clear') {
+      const result = await this.callUpstream(call.method, call.params)
+      assertCurrent()
+      if (isRecord(result)) {
+        if (call.method === 'thread/goal/clear' && typeof result.cleared === 'boolean') {
+          return { cleared: result.cleared }
+        }
+        if (call.method === 'thread/goal/get' && result.goal === null) return { goal: null }
+        if (call.method !== 'thread/goal/clear') {
+          const goal = codexThreadGoal.safeParse(result.goal)
+          if (goal.success && goal.data.threadId === threadId) return { goal: goal.data }
+        }
+      }
+      throw new RpcError('CODEX_INVALID_RESPONSE', 'Codex App Server returned an invalid goal response.')
+    }
     if (call.method === 'thread/unsubscribe') {
       const bridge = this.peers.get(connectionId)
       bridge?.removeThreadSubscriptions(threadId!)
@@ -1091,6 +1108,14 @@ export class CodexRemoteDomain {
       this.threadGoals.set(threadId, { active, goalActive })
       void this.threadLifecycle.retry(threadId)
       await this.publishToThread(threadId, { method: 'dsh/goalStatus', params: { threadId, goalActive } }, receivedAt)
+      if (message.method === 'thread/goal/cleared') {
+        await this.publishToThread(threadId, { method: message.method, params: { threadId } }, receivedAt)
+      } else {
+        const parsedGoal = codexThreadGoal.safeParse(goal)
+        if (parsedGoal.success && parsedGoal.data.threadId === threadId) {
+          await this.publishToThread(threadId, { method: message.method, params: { threadId, goal: parsedGoal.data } }, receivedAt)
+        }
+      }
       return
     }
     if (message.method === 'thread/name/updated' && threadId !== undefined && isRecord(message.params)) {
@@ -2393,7 +2418,9 @@ export async function codexBinaryCandidatesAsync(
   if (hostPlatform === 'darwin') return macOSCodexBinaryCandidatesAsync(userHome)
 
   if (hostPlatform === 'win32') {
-    return [...new Set([...(await windowsBundledCodexCandidatesAsync(userHome)), configured])]
+    const bundled = await windowsBundledCodexCandidatesAsync(userHome)
+    const storeBinary = bundled.length === 0 ? await windowsStoreCodexBinary() : undefined
+    return [...new Set([...bundled, ...(storeBinary ? [storeBinary] : []), configured])]
   }
 
   return [configured]
@@ -2475,6 +2502,26 @@ function windowsBundledCodexCandidates(userHome: string): string[] {
       .map(entry => entry.candidate)
   } catch {
     return []
+  }
+}
+
+// Query the current user's registered package, including installs on other
+// volumes where WindowsApps cannot be enumerated.
+async function windowsStoreCodexBinary(): Promise<string | undefined> {
+  const systemRoot = process.env.SystemRoot
+  if (!systemRoot || !isAbsolute(systemRoot)) return undefined
+  const powershell = join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  try {
+    const { stdout } = await execFileCommand(powershell, [
+      '-NoProfile', '-NonInteractive', '-Command',
+      "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); (Get-AppxPackage -Name OpenAI.Codex | Sort-Object Version -Descending | Select-Object -First 1).InstallLocation",
+    ], { windowsHide: true, timeout: 4000, maxBuffer: 16384 })
+    const root = stdout.trim()
+    if (!isAbsolute(root)) return undefined
+    const binary = join(root, 'app', 'resources', 'codex.exe')
+    return (await stat(binary)).isFile() ? binary : undefined
+  } catch {
+    return undefined
   }
 }
 

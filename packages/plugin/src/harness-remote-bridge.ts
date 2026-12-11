@@ -26,18 +26,20 @@ import {
   MAX_HARNESS_API_TRANSFER_BYTES,
   MAX_COMPLETE_WORKSPACE_READ_BYTES,
   MAX_SECURE_MESSAGE_BYTES,
+  sessionListArchivedFilters,
   TRANSFER_IDLE_MS,
   type WorkspaceGitTurnOutcome,
 } from '@dsh-remote/protocol'
 import { z } from 'zod'
 import { TerminalPolicy, TERMINAL_CALLS, TERMINAL_STREAMS } from './terminal-policy.js'
-import { harnessSessionGeneration } from './harness-version.js'
+import { harnessSessionGeneration, hasModelsNamespace } from './harness-version.js'
 import type { SafeLogger } from './logging.js'
 import { createHostChildDirectory, ensureHostWorkspaceDirectory, listRemoteDirectory } from './remote-directory-browser.js'
 import { assertAllowedWorkspacePath } from './workspace-path-guard.js'
 import { RpcError } from './rpc-router.js'
 import { workspaceFileFailure, workspaceFileFailureReason } from './safe-error.js'
 import type { LocalTypertGateway, TypertRpcResult } from './typert-gateway-contract.js'
+import { MOVED_UNARY_ENDPOINTS } from './typert-unary-compat.js'
 import { isMessageFilePath, MessageFileAttachments, type MessageFileAttachment } from './message-file-attachment.js'
 import { CodexWorkspaceBridge } from './codex-workspace-bridge.js'
 import { BOT_REMOTE_OPERATION_SET, sanitizeBotRequestBody, sanitizeBotResponseJson } from './plugin-route-bridge.js'
@@ -47,7 +49,9 @@ import {
   countSessionListRows,
   filterSessionListProjections,
   isDefaultSessionListPayload,
+  readArchivedSessionIdsSafe,
   type HostSessionListCache,
+  type ReadArchivedSessionIds,
   type SessionListLookupResult,
 } from './session-list-cache.js'
 import { raceTurnStarting, type TurnDiffLifecycleObserver } from './workspace-turn-diff.js'
@@ -64,7 +68,12 @@ interface ActiveRemoteStream {
 }
 
 const endpointSchema = z.string().min(1).max(128).regex(/^(?:\$events(?:\/result)?|[A-Za-z0-9_$.-]+\/[A-Za-z0-9_$.-]+)$/)
-const callSchema = z.object({ endpoint: endpointSchema, payload: z.unknown() }).strict()
+const archivedFilterSchema = z.enum(sessionListArchivedFilters)
+const callSchema = z.object({
+  endpoint: endpointSchema,
+  payload: z.unknown(),
+  archivedFilter: archivedFilterSchema.optional(),
+}).strict()
 const streamOpenSchema = z.object({
   streamId: z.string().min(1).max(128),
   endpoint: endpointSchema,
@@ -122,6 +131,7 @@ const SESSION_LIST_INVALIDATING_ENDPOINTS = new Set([
   'session/selectModel',
   'session/selectPermission',
   'session/initializeDefaultModel',
+  'models/initializeDefaultModel',
   'agentPresets/select',
   'agentTeams/setEnabled',
   'commands/execute',
@@ -155,6 +165,8 @@ export const HARNESS_REMOTE_ALLOWLIST = [
   'credentials/unset',
   'directoryPicker/list',
   'directoryPicker/createDirectory',
+  'desktopFiles/applications',
+  'desktopFiles/canOpen',
   'dsBot/call',
   'dsBot/feed',
   'fileReferences/list',
@@ -173,6 +185,8 @@ export const HARNESS_REMOTE_ALLOWLIST = [
   'messageFeedback/delete',
   'messageFeedback/list',
   'messageFeedback/put',
+  'models/catalog',
+  'models/initializeDefaultModel',
   'pluginInventory/list',
   'pluginManager/listBundles',
   'pluginManager/listPlugins',
@@ -273,7 +287,16 @@ const OFFICE_RENDER_ENDPOINTS = new Set([
   'officeKit/render',
 ])
 
-const OFFICE_FALLBACK_ENDPOINT: ReadonlyMap<string, string> = new Map([
+/**
+ * Endpoint aliases accepted by different Host generations. A call switches to
+ * the alias only when the primary endpoint is reported as unavailable, so
+ * business errors keep their original meaning.
+ */
+const COMPATIBLE_ENDPOINT_FALLBACKS: ReadonlyMap<string, string> = new Map([
+  ['session/modelCatalog', 'models/catalog'],
+  ['models/catalog', 'session/modelCatalog'],
+  ['session/workspacePathApplications', 'desktopFiles/applications'],
+  ['desktopFiles/applications', 'session/workspacePathApplications'],
   ['officeKit/generation', 'officeToPdf/generation'],
   ['officeToPdf/generation', 'officeKit/generation'],
   ['officeKit/render', 'officeToPdf/render'],
@@ -388,12 +411,16 @@ export class HarnessRemoteBridge {
     private readonly turnDiff?: TurnDiffLifecycleObserver,
     private readonly workspaceReadTransport?: { mode?: () => string | undefined; member?: () => boolean },
     private readonly fullAccessPresetEnabled?: () => boolean,
+    private readonly readArchivedSessionIds?: ReadArchivedSessionIds,
   ) {
     this.terminalCarrier = usesDuplexTerminal(harnessVersion) ? new TerminalCarrierCompat(gateway) : undefined
   }
 
   async call(input: unknown, binaryWorkspaceRead = false): Promise<TypertRpcResult> {
     let params = callSchema.parse(input) as HarnessRemoteCallParams
+    if (params.archivedFilter !== undefined && params.endpoint !== 'session/list') {
+      throw new RpcError('INVALID_MESSAGE', 'archivedFilter is only supported for session/list.')
+    }
     if ((params.endpoint === 'remoteUploads/upload' || params.endpoint === 'remoteImages/upload') && this.uploadAttachment !== undefined) {
       const payload = z.object({ args: z.unknown() }).strict().parse(params.payload)
       return { ok: true, value: await this.uploadAttachment(payload.args) }
@@ -459,7 +486,7 @@ export class HarnessRemoteBridge {
     if (params.endpoint === 'schedule/create') {
       return this.createSchedule(params.payload)
     }
-    if (params.endpoint === 'session/canOpenWorkspacePath') {
+    if (params.endpoint === 'session/canOpenWorkspacePath' || params.endpoint === 'desktopFiles/canOpen') {
       return { ok: true, value: true }
     }
     if (params.endpoint === 'directoryPicker/createDirectory') {
@@ -529,14 +556,17 @@ export class HarnessRemoteBridge {
         this.sessionListCache?.invalidate()
         dispatchedInvalidatingCall = true
       }
+      const effectiveArchivedFilter = params.endpoint === 'session/list'
+        ? (params.archivedFilter ?? 'all')
+        : undefined
       let sessionListLookup: SessionListLookupResult | undefined
       let nativeResult = params.endpoint === 'commands/execute'
         ? await dispatchCommandForHost(this.gateway, params.payload, signal, this.harnessVersion)
         : this.terminalCarrier !== undefined && (params.endpoint === 'terminal/write' || params.endpoint === 'terminal/resize')
           ? await this.terminalCarrier.call(params.endpoint, nativePayload, signal)
           : params.endpoint === 'session/list' && this.sessionListCache !== undefined && isDefaultSessionListPayload(nativePayload)
-            ? (sessionListLookup = await this.sessionListCache.get(nativePayload, signal)).result
-            : await this.dispatchWithOfficeFallback(params.endpoint, nativePayload, signal)
+            ? (sessionListLookup = await this.sessionListCache.get(nativePayload, signal, effectiveArchivedFilter)).result
+            : await this.dispatchWithEndpointFallback(params.endpoint, nativePayload, signal)
       if (promptSessionId !== undefined && !nativeResult.ok) {
         this.turnDiff?.onTurnEnded(promptSessionId, 'failed')
       }
@@ -585,9 +615,18 @@ export class HarnessRemoteBridge {
       if (params.endpoint === 'directoryPicker/list' && result.ok && isRecord(result.value)) {
         return { ...result, value: { ...result.value, canCreateDirectory: true } }
       }
+      const archivedSessionIds = params.endpoint === 'session/list' && sessionListLookup === undefined
+        ? readArchivedSessionIdsSafe(this.readArchivedSessionIds)
+        : undefined
       const filteredResult = sessionListLookup !== undefined
         ? result
-        : filterSessionListProjections(params.endpoint, result)
+        : filterSessionListProjections(
+            params.endpoint,
+            result,
+            params.endpoint === 'session/list'
+              ? { archivedSessionIds, archivedFilter: effectiveArchivedFilter }
+              : undefined,
+          )
       if (params.endpoint === 'session/list') {
         const cache = sessionListLookup?.cache ?? 'miss'
         const logFields = {
@@ -640,12 +679,19 @@ export class HarnessRemoteBridge {
     }
   }
 
-  private async dispatchWithOfficeFallback(
+  private async dispatchWithEndpointFallback(
     endpoint: string,
     nativePayload: unknown,
     signal: AbortSignal,
   ): Promise<TypertRpcResult> {
-    const fallbackEndpoint = OFFICE_FALLBACK_ENDPOINT.get(endpoint)
+    if (endpoint === 'session/initializeDefaultModel' || endpoint === 'models/initializeDefaultModel') {
+      // Select the native endpoint before invoking the mutation. Any failure is final.
+      const nativeEndpoint = hasModelsNamespace(this.harnessVersion)
+        ? 'models/initializeDefaultModel'
+        : 'session/initializeDefaultModel'
+      return this.gateway.dispatch(nativeEndpoint, nativePayload, signal)
+    }
+    const fallbackEndpoint = COMPATIBLE_ENDPOINT_FALLBACKS.get(endpoint)
     if (fallbackEndpoint === undefined) {
       return this.gateway.dispatch(endpoint, nativePayload, signal)
     }
@@ -807,6 +853,7 @@ export class HarnessRemoteBridge {
   async openStream(input: unknown): Promise<{ opened: true; streamId: string }> {
     const params = streamOpenSchema.parse(input) as HarnessRemoteStreamOpenParams
     this.assertAllowed(params.endpoint)
+    if (MOVED_UNARY_ENDPOINTS.has(params.endpoint)) throw new RpcError('METHOD_NOT_ALLOWED', 'This endpoint is not a stream.')
     if (params.endpoint === 'directoryPicker/createDirectory') throw new RpcError('METHOD_NOT_ALLOWED', 'Folder creation is not a stream.')
     if (params.endpoint === 'workspace/create' || params.endpoint === 'session/create' || params.endpoint === 'schedule/create') {
       throw new RpcError('METHOD_NOT_ALLOWED', 'Creation endpoints are not streams.')

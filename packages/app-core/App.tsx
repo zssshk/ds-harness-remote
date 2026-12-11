@@ -1,5 +1,15 @@
 import { hydrateBrowseMemory, useBrowseMemory, browseKey, browsePreference, browseScope, saveHostMode } from './src/services/browse-memory'
 import { startBrowseTracking } from './src/services/browse-tracking'
+import {
+  advanceInboundSharePickToSession,
+  beginInboundSharePick,
+  getInboundSharePickState,
+  getPendingInboundShare,
+  subscribeInboundShare,
+  subscribeInboundSharePick,
+  type InboundSharePickPhase,
+} from './src/services/inbound-share'
+import { cancelPendingInboundShare, startShareIntentListener } from './src/services/share-intent'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { selectKnownMember } from './src/state/store-state'
 import { Animated, AppState, BackHandler, Easing, Keyboard, Linking, PanResponder, Platform, StyleSheet, Text, useWindowDimensions, View } from 'react-native'
@@ -14,7 +24,13 @@ import { ChatAppearanceScreen } from './src/screens/chat-appearance-screen'
 import { ConnectionScreen, DeviceDetailScreen } from './src/screens/device-screens'
 import { HostSwitcherSheet } from './src/screens/host-switcher-sheet'
 import { RemoteHostsScreen } from './src/screens/remote-hosts-screen'
-import { AboutScreen, DiagnosticsScreen, HomeActionsMenu, ServerSetupScreen, SettingsScreen, openMembershipPlan, useStartupUpdateCheck } from './src/screens/setup-screens'
+import { AboutScreen } from './src/screens/about-screen'
+import { DiagnosticsScreen } from './src/screens/diagnostics-screen'
+import { HomeActionsMenu } from './src/screens/home-actions-menu'
+import { ServerSetupScreen } from './src/screens/setup-screens'
+import { SettingsScreen } from './src/screens/settings-screen'
+import { useStartupUpdateCheck } from './src/services/app-update'
+import { openMembershipPlan } from './src/services/membership'
 import { stopConnectionRecovery, useAppStore } from './src/state/store'
 import { useAttentionStore } from './src/state/attention-store'
 import { useBotTeamStore } from './src/state/bot-store'
@@ -150,6 +166,12 @@ function AppNavigator() {
   const [signingOut, setSigningOut] = useState(false)
   const [homeMenuOpen, setHomeMenuOpen] = useState(false)
   const [hostSwitcherOpen, setHostSwitcherOpen] = useState(false)
+  const [inboundSharePickPhase, setInboundSharePickPhase] = useState<InboundSharePickPhase>(
+    () => getInboundSharePickState().phase,
+  )
+  const [inboundSharePickRevision, setInboundSharePickRevision] = useState(
+    () => getInboundSharePickState().revision,
+  )
   const [serverEditorOpen, setServerEditorOpen] = useState(false)
   const didChooseInitialRoute = useRef(false)
   const backgrounded = useRef(false)
@@ -292,12 +314,17 @@ function AppNavigator() {
   }
 
   const openDevice = (device: (typeof devices)[number]) => {
+    const sharePickingDevice = getInboundSharePickState().phase === 'pick-device'
     if (selectedDevice?.deviceId === device.deviceId && useAppStore.getState().connection.phase === 'connected') {
+      if (sharePickingDevice) {
+        advanceInboundSharePickToSession()
+      }
       reset({ name: 'chat' })
       return
     }
     if (device.trusted && !device.online) {
       selectOfflineTrustedDevice(device)
+      if (sharePickingDevice) advanceInboundSharePickToSession()
       reset({ name: 'chat' })
       return
     }
@@ -314,6 +341,21 @@ function AppNavigator() {
     reset({ name: 'chat' })
   }
 
+  const resetRef = useRef(reset)
+  resetRef.current = reset
+  const finishInboundShareDevicePick = () => {
+    if (getInboundSharePickState().phase !== 'pick-device') return false
+    advanceInboundSharePickToSession()
+    setHostSwitcherOpen(false)
+    resetRef.current({ name: 'chat' })
+    return true
+  }
+  /** User dismissed host pick without choosing a device — drop the abandoned share. */
+  const cancelInboundShareDevicePick = () => {
+    if (getInboundSharePickState().phase !== 'pick-device') return
+    cancelPendingInboundShare()
+  }
+
   useEffect(() => {
     let active = true
     void hydrateBrowseMemory()
@@ -323,6 +365,31 @@ function AppNavigator() {
     return () => { active = false }
   }, [bootstrap])
   useEffect(() => {if (browseReady) return startBrowseTracking()}, [browseReady])
+  // Android system shares land in the inbound-share buffer; route device/session pick first.
+  useEffect(() => startShareIntentListener(), [])
+  useEffect(() => subscribeInboundSharePick(state => {
+    setInboundSharePickPhase(state.phase)
+    setInboundSharePickRevision(state.revision)
+  }), [])
+  useEffect(() => subscribeInboundShare(payload => {
+    if (payload === undefined) return
+    const state = useAppStore.getState()
+    const connected = state.connection.phase === 'connected' && state.selectedDevice !== undefined
+    setAttentionInboxOpen(false)
+    setHomeMenuOpen(false)
+    if (useBrowseMemory.getState().hostModes[browseScope(state)] === 'bot') {
+      saveHostMode(browseScope(state), 'agent')
+    }
+    if (connected) {
+      beginInboundSharePick('pick-session')
+      setHostSwitcherOpen(false)
+      resetRef.current({ name: 'chat' })
+      return
+    }
+    beginInboundSharePick('pick-device')
+    resetRef.current({ name: 'chat' })
+    setHostSwitcherOpen(true)
+  }), [])
 
   const externalOpenRevision = useRef(0)
   const openKnownSession = async (id: string, mode: AttentionMode = 'agent') => {
@@ -637,6 +704,7 @@ function AppNavigator() {
           setAttentionInboxOpen(false)
           return true
         case 'close-host-switcher':
+          cancelInboundShareDevicePick()
           setHostSwitcherOpen(false)
           return true
         case 'close-home-menu':
@@ -751,6 +819,7 @@ function AppNavigator() {
     routeName: route.name,
     connectionPhase,
     resolvingKnownSession: resolvingKnownSession || pendingDeepLink !== undefined,
+    inboundSharePickSession: inboundSharePickPhase === 'pick-session' || inboundSharePickPhase === 'pick-device',
   })
 
   const renderRouteScreen = (entry: Route, index: number, active: boolean, exiting: boolean) => {
@@ -790,6 +859,7 @@ function AppNavigator() {
               else reset({ name: 'chat' })
             }}
             onConnected={exiting ? noop : () => {
+              if (finishInboundShareDevicePick()) return
               if (entry.openAttentionInbox || entry.attentionToken !== undefined) {
                 void openAttentionTarget({ token: entry.attentionToken })
               } else if (entry.sessionId !== undefined) {
@@ -823,6 +893,8 @@ function AppNavigator() {
             suppressAutoSelect={suppressAutoSelect}
             botMode={botMode}
             externalOpenRevision={entry.externalOpenRevision}
+            inboundSharePickRevision={inboundSharePickRevision}
+            inboundSharePickPhase={inboundSharePickPhase}
             botConversationId={entry.botConversationId}
             onBotModeChange={next => {
               saveHostMode(hostScope, next ? 'bot' : 'agent')
@@ -911,10 +983,12 @@ function AppNavigator() {
         visible={hostSwitcherVisible}
         initialConnectingDevice={startupConnection ? deviceForRoute : undefined}
         onClose={() => {
+          cancelInboundShareDevicePick()
           setHostSwitcherOpen(false)
           if (startupConnection) pop()
         }}
         onConnected={() => {
+          if (finishInboundShareDevicePick()) return
           if (route.name === 'connecting' && (route.openAttentionInbox || route.attentionToken !== undefined)) {
             void openAttentionTarget({ token: route.attentionToken })
             return
@@ -931,6 +1005,7 @@ function AppNavigator() {
           openDevice(device)
         }}
         onManageHosts={() => {
+          cancelInboundShareDevicePick()
           setHostSwitcherOpen(false)
           push({ name: 'remote-hosts' })
         }}

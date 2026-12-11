@@ -948,6 +948,7 @@ Host 的 Bot/Agent 界面模式仅为页面本地偏好，不影响 `api/bot` �
   "capabilities": [
     "harness.remote.v3",
     "harness.remote.transfer.v1",
+    "remote.session.list.archive-filter.v1",
     "workspace.upload.v1",
     "workspace.upload.binary.v1"
   ]
@@ -1015,6 +1016,8 @@ Host 已启用且实现该后端协议，不代表 CLI 已初始化完成。ACP 
 未声明该能力时不调用上传 RPC；旧 Host 的入口保持禁用。
 
 `remote.session.events.v1` 声明 Host 的 `$events` 流具备真实转发能力（而非缺少 `@deepseek-ai/dsh-api-remotes` 时的空转兜底），会持续推送 `api-session/added|removed|status|activity|error` 事件，且 `session/control` 与 `workspace/list` 语义就绪；Client 据此可停止周期性全量 `session/list` 轮询，改为增量更新并在新建/移除未知根会话时按需同步工作区目录。
+
+`remote.session.list.archive-filter.v1` 声明 Host 已接入本地归档注册表（`workspaceRegistry.archivedSessionIds`），且 `session/list` 支持按需归档筛选与轻量裁剪：显式 `archivedFilter: "active"` 会排除 `archivedSessionIds` 中的会话及其 `origin === "subagent"` 后代（保留已归档会话分叉出的独立活跃会话）；`archivedFilter: "archived"` 仅返回已归档会话；`archivedFilter: "all"` 返回全量会话。对支持该能力的 Client，默认列表请求应显式附带 `archivedFilter: "active"`，查看已归档列表时按需附带 `"archived"`（未宣告该能力时不得发送 `archivedFilter`）。为兼顾未升级客户端与第三方客户端在所有传输路径（含 `Relay` 与 `LAN`/`P2P`/`TURN`）下的「全部 / 已归档 / 取消归档」兼容性，当省略 `archivedFilter` 时，Host 统一默认按 `"all"` 处理；所有以 `"archived"` 或 `"all"` 返回的已归档会话及其 subagent 后代均会被裁剪为仅保留标题（`title` 与 `projections.values.title`），且超过 `2,048` 行预算时严格优先保留未归档活跃根会话。
 
 ### 17.1 工作区类型能力声明（workspaceTypes）
 
@@ -1163,6 +1166,8 @@ Params：
 }
 ```
 
+当 `endpoint === "session/list"` 时，`harness.remote.call` 可选接收外层字段 `archivedFilter?: "active" | "archived" | "all"`（无论 `Relay` 还是非 `Relay` 通道，缺省时统一按 `"all"` 处理以保持旧版及第三方客户端的「全部 / 已归档」视图兼容，支持该能力的客户端默认列表应显式传 `"active"`；已归档行在 `"archived"` / `"all"` 视图中仅保留标题投影）；该字段绝不注入上游 Typert `payload`，对其他 `endpoint` 传入 `archivedFilter` 必须 fail-closed 拒绝并返回 `INVALID_MESSAGE`。
+
 `workspace/create` 可在 Host 用户权限下递归创建缺失目录，独立于终端开关。Host 在写入前
 拒绝空路径、NUL、相对路径与根目录；创建和官方注册必须使用完全相同的路径（保留空格及
 符号链接路径语义）。官方注册失败时保留已创建目录，不执行递归清理。此授权只适用于
@@ -1184,6 +1189,11 @@ endpoints、只读 `remoteAccess/follow`，以及 Gateway 内部的 `$events` �
 `session/openWorkspacePath`、Settings/native open、动态 Cordis package/source/runtime 操作、
 Agent Preset copy/delete 和任何未列出的 endpoint。对于智能体协作（Agent Team），固定 allowlist 仅包含 `agentTeams/setEnabled` 一个 unary 端点，不按 `agentTeams/*` 命名空间开放其他方法，且禁止经 `harness.remote.stream.open` 打开。endpoint 必须命中代码内固定集合，不能
 根据 Typert registry 动态扩张。Harness 的目录列表可返回 `canCreateDirectory: true`。此时 Client 可单次调用 `directoryPicker/createDirectory`，传入 `{ args: { path, name } }`，在现有绝对父目录下创建一个未占用名称的子目录并返回绝对路径字符串。该操作不注册工作区，不自动重放。
+
+Harness 0.2.3-alpha.4 的 `models/catalog`、`models/initializeDefaultModel`、
+`desktopFiles/canOpen` 和 `desktopFiles/applications` 对应既有会话端点，仅接受 unary。
+随包 Client 继续使用既有 wire 端点。Host 按本机 Harness 版本选择一个默认模型初始化端点，
+写入只发送一次。`desktopFiles/open` 与 `workspace/archiveAllSessions` 仍由固定白名单拒绝。
 
 `directoryPicker/list` 遇到只支持 Browser capability 的 Host
 picker 时，可以退回 Plugin Host 本地只读目录枚举；`session/canOpenWorkspacePath` 可基于该
@@ -1576,7 +1586,7 @@ Android Client 可在相同 capability 探测后直接消费该 `codex.app.*` ca
 `codex.app.call` envelope 为 `{ "method": string, "params": unknown }`，但它不是通用 JSON-RPC
 代理。Host 编译期 allowlist 仅包含 `account/read`、`model/list`、`project/list`、`project/create`、`project/update`、`project/move`、`project/delete`、`thread/list`、
 `thread/read`、`dsh/sessionHistory`、`dsh/directoryList`、`thread/start`、`thread/resume`、`thread/fork`、
-`thread/name/set`、`thread/archive`、`thread/unarchive`、`thread/unsubscribe`、`turn/start`、
+`thread/name/set`、`thread/goal/get|set|clear`、`thread/archive`、`thread/unarchive`、`thread/unsubscribe`、`turn/start`、
 `turn/steer` 与 `turn/interrupt`，且每个 params 都必须通过严格 schema。`thread/delete`、
 `thread/shellCommand`、`thread/inject_items`、`thread/rollback`、background terminal、
 `command/*`、`process/*`、`config/*`、登录写接口和未显式列出的实验 API 一律返回 `METHOD_NOT_ALLOWED`。
@@ -1660,7 +1670,12 @@ Host 在最后一个 Codex stream 关闭或所属 Peer 断开后，自动对空�
 释放前通过 Host 内部的 `thread/goal/get` 确认 Goal，并跟踪 `thread/goal/updated|cleared`；
 `active` Goal 跨 Turn 空闲期仍保留，完成、暂停、阻塞或预算/额度停止后还需等待当前 Turn 收尾。
 查询失败或未知状态保守保留，后续释放请求可重新确认；明确不支持或禁用 Goal 的版本沿用普通释放。
-此读取不增加 Remote 方法白名单，也不重放 Goal 或 Turn mutation。
+内部读取不重放 Goal 或 Turn mutation。
+
+Remote 通过 `thread/goal/get|set|clear` 访问 Host 已授权的 Thread。读取只传 `threadId`，
+设置可传非空 `objective` 或 `status: "active" | "paused"`，设置和清除均须传 `origin: "user"`。
+Host 向对应 Thread 的订阅者转发原生 `thread/goal/updated`（`{ threadId, goal }`）
+和 `thread/goal/cleared`（`{ threadId }`），用于展示完整目标状态。
 
 最新页 `dsh/sessionHistory` 可返回 `goalActive: boolean`。Host 向当前 Thread 的订阅者发送
 `dsh/goalStatus` 帧（`{ threadId, goalActive }`），仅投影 Goal 是否处于 `active`。客户端据此在
@@ -1996,6 +2011,35 @@ Control ping：
 ```
 
 pong 回显 nonce。Heartbeat 不能携带业务数据。
+
+## 模型共享 `model.share.v1`
+
+支持模型借出的 Host 在 `harness.transport.describe` 中声明 `model.share.v1`。以下 RPC 仅在既有 Noise 加密连接内调用；借出方以连接认证的设备身份识别调用方，不接受请求指定设备身份。旧 Host 未声明该能力时，Client 不应假定其支持这些方法。
+
+授权边界不是按设备配置的模型规则：共享哪几个模型由 Host 的共享列表决定，谁能用则复用插件既有的「是否允许被控」开关（`hostControl.enabled`）。不允许被远程控制的 Host 也不出借模型，因此 `list` 与 `open` 都在每次调用时重新检查该开关。
+
+- `model.share.list`：参数为严格空对象；返回 `{ enabled, models, incomplete? }`。当模型共享关闭、共享列表为空或该 Host 不允许被远程控制时，返回 `{ enabled: false, models: [] }`。`models` 只包含该 Host 当前共享的目录项：`id`（`provider::model`）、`provider`、`model`、`name`，以及可选的 `contextWindow`、`maxTokens`、`reasoningEfforts`、`inputModalities`。不返回 provider 配置或凭据。若某个 provider 的模型目录本次读取失败，`incomplete` 为 `true`，表示 `models` 只是部分视图；借用方此时**不得**据此撤销 provider 或释放承载流的连接，应保留现状并在下次同步重试。
+- `model.share.open`：参数为 `{ modelId, streamId, messages, system?, tools?, temperature?, maxTokens?, stop?, reasoningEffort? }`，禁止其他字段。`messages` 为非空数组；`system` 为字符串，`stop` 为字符串数组；`streamId` 为 1..128 字符，`modelId` 为 1..256 字符。Host 重新检查模型共享开关、该模型是否仍在共享集合内、该 Host 是否允许被远程控制，以及共享并发上限；成功返回 `{ streamId }`。共享关闭、不允许被控或模型未共享返回 `PERMISSION_DENIED`，超限返回 `RATE_LIMITED`。模型调用不可自动重放。旧 Host 的严格 schema 不接受新增的 `system` 或 `stop` 参数，使用这些参数时两端须更新到支持它们的版本。
+- `model.share.chunk`：参数为 `{ streamId, waitMs? }`，`waitMs` 为 0..30000 毫秒整数。响应为 `{ streamId, chunks, done, finished? }`；`chunks` 是有序的 LLM 增量，`finished` 表示终态，包含 `reason` 与可选的 `failure`（契约见下文的失败转发规则）。流状态绑定连接；连接中断时调用方不得在新连接上继续读取旧流。
+- `model.share.close`：参数为 `{ streamId }`，返回 `{ closed: true }`，重复关闭可安全处理。取消发出后，并发名额须等底层模型流实际退出才释放。
+- `model.share.attach`：参数为 `{ streamId, attachmentId, mediaType, data }`，`mediaType` 限于 `image/png|jpeg|webp|gif`，`data` 为规范 base64 且不超过 `MODEL_SHARE_ATTACH_MAX_BASE64`（按协商后的 16 MiB 单条消息上限计算，为 12 MiB，对应约 9 MiB 原始图片）；返回 `{ attachmentId }`，即原样回显借用方的 id。图片的 `attachmentId` 是单机附件存储的不透明句柄，借用方无法用自己的引用让借出方解析，因此必须把字节交给借出方——但借出方**只在内存中为本次调用保留**，经请求级 `options.attachments` 传给支持它的 `LlmRuntime`（不全局包装 `ctx.attachments`，不写入附件库、不产生临时文件；若借出端 `ctx.llm.supportsRequestAttachments !== true` 或缺少内存 `deriveRequestImage`，则目录仅声明文本输入，`attach` 与带图 `open` 直接以 `UNSUPPORTED_CONTENT` 拒绝；内存编码结果必须满足 provider `target` 的宽高和字节硬上限，不一致或超限以 `IMAGE_REQUEST_TOO_LARGE` 拒绝）。`attachmentId` 由借用方构造为 `<streamId>:<本地 id>`，`streamId` 使用随机 UUID；Host 仍以连接和请求独立的内存表隔离附件，不能将 Client UUID 当作安全边界，即使不同设备使用相同 id 也不得相互影响。`streamId` 必须属于调用方设备；图片通常先于 `open` 到达，借出方允许为尚未开启的流暂存（计入全局 64 MiB 暂存预算与 `retained + pending <= 32` 上限，60 秒空闲自动回收）并在 `open` 时认领，取消或 `open` 失败即释放。单次调用累计不得超过 `MODEL_SHARE_ATTACH_MAX_TOTAL_BYTES`（20 MiB 原始字节），借用端与借出端都校验，超限整次调用失败而不是丢弃部分图片。字节在调用结束、失败、取消、空闲回收或断线时释放。该接口与 `list`/`open` 同样受模型共享和「允许被控」开关约束，**并且要求共享列表非空**。不复用 `api/session/uploadFileBinary`：那条路由按 `sessionId` 解析 Agent，而借用调用在借出方没有会话。
+
+Host 每流最多缓存 512 KiB 的 JSON 增量或 512 项；超限取消调用，以 `MODEL_SHARE_BUFFER_LIMIT` 结束。所有连接合计最多保留 32 条未读取完毕、正在打开或已暂存的流（`retained + pending <= 32`），且所有流合计暂存图片不超过 64 MiB；超限拒绝新流或新附件并返回 `RATE_LIMITED`。连续 60 秒没有读取或未打开的流会被取消并回收；底层 provider 若尚未退出，仍占用并发名额。
+
+策略变化对运行中的流是**按模型选择性生效**的：关闭模型共享、清空共享列表或关闭「允许被控」时中止全部流；仅移除部分模型时，只中止使用这些模型、已不再获授权的流，使用仍被共享模型的流继续运行。被中止的流以 `finished.reason: "cancelled"` 正常结束，借用方不得在新连接上续读。
+
+**provider 错误原样转发。** 借出方调用本地 provider 时，若 LLM 服务返回错误，其失败对象除长度截断外不做改写，放进响应传给借用方，借用方也不再改写，因此借用调用的失败原因与直接使用该 provider 一致。`finished.failure` 的字段与运行时 `LlmFailure` 对齐：必填 `code`、`message`，可选 `status`（100–599 整数）、`providerRetryAfterMs`（正数）、`requestId`（非空字符串）、`offloadImages`（正整数）。这些可选字段必须一并转发——`IMAGE_OFFLOAD_REQUIRED` 搭配 `offloadImages` 驱动借用方的图片卸载与自动重试，`providerRetryAfterMs` 驱动退避，`status` 与 `requestId` 用于诊断；丢弃会让借用调用与本地调用行为不一致。
+
+两条路径的载体不同：
+
+- **流式 `finish`**：终态 chunk 进入 `chunks`，同时它的失败字段也构成 `finished.failure`，两者是同一个规范化后的对象，内容完全一致。
+- **调用或迭代抛出异常**：没有终态 chunk，只有 `finished.failure`。客户端不得假定 `chunks` 里一定有一个 `finish`。
+
+一次调用只产生一个终态，不得因同时收到错误 chunk 与终态而重复报错。
+
+字段长度受契约约束：`code` ≤128、`message` ≤4096、`requestId` ≤256 字符。**发送端须自行截断超限文本**，而不是依赖借用方解析失败——否则整条流会被当成传输错误。转发错误不等于写日志：借用方日志只记错误码，不写 provider 文本、凭据或请求内容。
+
+**共享层错误仍由本层给出明确提示。** 属于模型共享自身、provider 未产生的错误使用各自的码与文案，便于借用方判断下一步：连接不可用（`BORROW_NOT_CONNECTED`，不自动重放本次调用）、模型未共享或被控关闭（`BORROW_NOT_LENT`）、并发已满（`BORROW_HOST_BUSY`）、流已取消或过期（`BORROW_STREAM_GONE`，不能续读）、共享流缓冲超限（`MODEL_SHARE_BUFFER_LIMIT`，属传输限制而非 provider 错误）。这些提示只基于明确的共享层或传输层错误码，不得把未知错误猜成其中一种。Host 的 RPC 拒绝若不属于上述已知类别，借用方以 `BORROW_HOST_FAILED` 呈现：保留 Host 给出的消息文本，但**不保留**其错误码。详细使用说明见 [模型共享](model-sharing.md)。
 
 ## 23. 错误码
 
