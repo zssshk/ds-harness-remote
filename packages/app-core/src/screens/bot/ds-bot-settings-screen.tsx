@@ -92,13 +92,10 @@ import {
   type UsageRangeId,
 } from './ds-bot-usage-data'
 import { BotEditor } from './editor'
-import {
-  BotBrowserGrantsSection,
-  BotFolderPickerModal,
-  BotSchedulesPanel,
-  folderBasename,
-  formatCompactTokens,
-} from './shared-panels'
+import { BotBrowserGrantsSection } from './browser-grants-section'
+import { BotFolderPickerModal } from './folder-picker-modal'
+import { folderBasename, formatCompactTokens } from './panel-utils'
+import { BotSchedulesPanel } from './schedules-panel'
 
 export type DsBotSettingsTab =
   | 'general'
@@ -541,7 +538,7 @@ export function DsBotSettingsModal({
       return (
         <GroupCard>
           <View style={sharedStyles.loadingCardRow}>
-            <ActivityIndicator size="small" color={colors.primary} />
+            <ActivityIndicator size="small" color={colors.muted} />
             <Text style={sharedStyles.mutedText}>{s.dsBotSettings.checkingPlugin}</Text>
           </View>
         </GroupCard>
@@ -1069,7 +1066,7 @@ export function DsBotSettingsModal({
                               )}
                               {(bot.main || bot.id === effectiveState.mainBotId) && (
                                 <View style={[styles.statusBadge, styles.statusBadgeReady]}>
-                                  <Text style={[styles.statusBadgeText, { color: colors.primary }]}>{s.dsBotSettings.mainBot}</Text>
+                                  <Text style={[styles.statusBadgeText, { color: colors.muted }]}>{s.dsBotSettings.mainBot}</Text>
                                 </View>
                               )}
                               {bot.private && (
@@ -1536,7 +1533,7 @@ const createStyles = (colors: ThemeColors) =>
       backgroundColor: colors.grouped,
     },
     statusBadgeReady: {
-      backgroundColor: colors.primarySoft,
+      backgroundColor: colors.surfaceStrong,
     },
     statusBadgeText: {
       fontSize: 11.5,

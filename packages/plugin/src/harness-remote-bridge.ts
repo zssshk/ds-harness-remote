@@ -122,6 +122,7 @@ const MAX_ACTIVE_STREAMS = 64
 const MAX_ACTIVE_TRANSFERS = MAX_ACTIVE_TRANSFERS_PER_DIRECTION
 const DEFAULT_CALL_TIMEOUT_MS = 60_000
 const SPEECH_TRANSCRIBE_TIMEOUT_MS = 3 * 60_000
+const COMMAND_EXECUTE_TIMEOUT_MS = 30 * 60_000
 const SESSION_LIST_INVALIDATING_ENDPOINTS = new Set([
   'session/create',
   'session/fork',
@@ -519,7 +520,11 @@ export class HarnessRemoteBridge {
       }
     }
     const startedAt = performance.now()
-    const timeoutMs = params.endpoint === 'speech/transcribe' ? SPEECH_TRANSCRIBE_TIMEOUT_MS : DEFAULT_CALL_TIMEOUT_MS
+    const timeoutMs = params.endpoint === 'speech/transcribe'
+      ? SPEECH_TRANSCRIBE_TIMEOUT_MS
+      : params.endpoint === 'commands/execute'
+        ? COMMAND_EXECUTE_TIMEOUT_MS
+        : DEFAULT_CALL_TIMEOUT_MS
     const controller = new AbortController()
     const timer = setTimeout(() => {
       controller.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError'))
@@ -1809,7 +1814,7 @@ function needsDirectoryFallback(result: TypertRpcResult): boolean {
 function filterRemotePluginInventory(endpoint: string, result: TypertRpcResult): TypertRpcResult {
   if (!result.ok) return result
   const isRemote = (value: unknown): boolean => typeof value === 'string'
-    && /^(?:ds-harness-remote|dsh-remote)(?:\/|$)/.test(value)
+    && /^(?:ds-harness-remote|dsh-remote|ds-remote)(?:\/|$)/.test(value)
   const filterEntries = (entries: unknown[]): unknown[] => entries.filter(entry =>
     !isRecord(entry) || !isRemote(entry.moduleName))
   if (endpoint === 'pluginManager/listPlugins' && Array.isArray(result.value)) {
@@ -1886,7 +1891,7 @@ function isCompactSnapshot(value: unknown): boolean {
 /** Whether one official plugin-manager row belongs to this Remote plugin or its bundle. */
 function remoteOwnedBundleRow(row: Record<string, unknown>, plugin: boolean): boolean {
   const remoteModule = (value: unknown): boolean => typeof value === 'string'
-    && /^(?:ds-harness-remote|dsh-remote)(?:\/|$)/.test(value)
+    && /^(?:ds-harness-remote|dsh-remote|ds-remote)(?:\/|$)/.test(value)
   if (remoteModule(plugin ? row.moduleName : row.name)) return true
   return !plugin && (!Array.isArray(row.rows)
     || row.rows.some(value => !isRecord(value) || remoteModule(value.moduleName))

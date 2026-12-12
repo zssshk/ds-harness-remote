@@ -74497,6 +74497,16 @@ var ServerCredentialStore = class {
   async requireGeneration(expected) {
     if (await this.authorizationGeneration() !== expected) throw new AuthorizationChangedError();
   }
+  /** Enrollment precondition; caller holds the refresh lock. Reject any existing file, including invalid credentials. */
+  async requireNoCredentials() {
+    try {
+      await lstat(this.path);
+    } catch (error62) {
+      if (error62.code === "ENOENT") return;
+      throw error62;
+    }
+    throw new AuthorizationChangedError();
+  }
   async requireIdentity(deviceId) {
     const path = join(dirname(this.path), "device.json");
     if (!await exists(path)) return;
@@ -76232,7 +76242,7 @@ var HostServerApi = class {
       authorization: { method: "account", account: account.account, isAdmin: account.isAdmin }
     };
   }
-  async authorizeHostWithCode(identity3, code) {
+  async authorizeHostWithCode(identity3, code, options) {
     if (this.role !== "host") {
       throw new ServerApiError("METHOD_NOT_ALLOWED", "Host registration codes can only authorize a Host device.", false);
     }
@@ -76242,7 +76252,12 @@ var HostServerApi = class {
     }
     this.bindIdentity(identity3);
     const epoch = this.credentialsEpoch;
-    const generation = await this.store.authorizationGeneration();
+    const generation = options?.requireMissingCredentials ? await this.withRefreshLock(async () => {
+      this.assertCredentialsEpoch(epoch);
+      await this.store.requireIdentity(identity3.deviceId);
+      await this.store.requireNoCredentials();
+      return this.store.authorizationGeneration();
+    }) : await this.store.authorizationGeneration();
     const tokens = await this.publicRequest("/api/v1/devices/register-with-code", {
       method: "POST",
       body: JSON.stringify({ v: 1, code: registrationCode, device: this.deviceDescriptor(identity3) })
@@ -77716,6 +77731,7 @@ var RtcDataChannelTransport = class {
   localCandidateTelemetry = emptyCandidateTelemetry();
   remoteCandidateTelemetry = emptyCandidateTelemetry();
   candidatePairTelemetry = emptyCandidatePairTelemetry();
+  candidatePairsCollected = false;
   filteredLocalCandidateTelemetry = emptyCandidateTelemetry();
   filteredCandidatePairTelemetry = emptyCandidateTelemetry();
   lastBufferedAmount = 0;
@@ -77827,6 +77843,7 @@ var RtcDataChannelTransport = class {
       connectionState: this.pc.connectionState,
       iceConnectionState: this.pc.iceConnectionState,
       iceGatheringState: this.pc.iceGatheringState,
+      candidatePairsCollected: this.candidatePairsCollected,
       localCandidates: cloneCandidateTelemetry(this.localCandidateTelemetry),
       remoteCandidates: cloneCandidateTelemetry(this.remoteCandidateTelemetry),
       candidatePairs: cloneCandidatePairTelemetry(this.candidatePairTelemetry),
@@ -78160,6 +78177,7 @@ var RtcDataChannelTransport = class {
     if (this.closed)
       return {};
     this.candidatePairTelemetry = inspectCandidatePairs(stats);
+    this.candidatePairsCollected = true;
     return inspectSelectedPath(stats, onGlobalIpv6Pair);
   }
   handlePeerDiagnostic(event2) {
@@ -91720,7 +91738,7 @@ function parseHarnessVersion(version3) {
 function harnessSessionGeneration(version3) {
   const parsed = parseHarnessVersion(version3);
   if (parsed === void 0) return "legacy";
-  return parsed.major === 0 && (parsed.minor === 1 && parsed.patch >= 5 || parsed.minor === 2) ? "v3" : "legacy";
+  return parsed.major > 0 || parsed.minor > 1 || parsed.minor === 1 && parsed.patch >= 5 ? "v3" : "legacy";
 }
 function isLiveSessionEventsHarnessVersion(version3) {
   const parsed = parseHarnessVersion(version3);
@@ -101873,6 +101891,8 @@ var BorrowerRuntime = class {
     this.logger = logger2;
   }
   registered = /* @__PURE__ */ new Map();
+  /** Enabled sources keep their connection even while their catalog is empty. */
+  idleTransports = /* @__PURE__ */ new Map();
   /**
    * The one adapter registered under {@link REMOTE_HOST_PROVIDER_ID}.
    *
@@ -101925,7 +101945,7 @@ var BorrowerRuntime = class {
       }
       if (!listed.enabled) {
         this.states.set(hostId, { outcome: "host-disabled" });
-        dropTransport();
+        this.unregister(hostId, null, transport);
         return;
       }
       lent = listed.models;
@@ -101956,23 +101976,15 @@ var BorrowerRuntime = class {
     };
     await this.reconcileWithEpoch(hostId, hostName, bound, lent, incomplete, epoch);
   }
-  /**
-   * Withdraw a Host and make sure its transport's connection is dropped.
-   *
-   * `unregister` already releases the transport of a *registered* Host. When
-   * nothing was registered (first sync, or a Host that never lent anything),
-   * `unregister` returns early and the transport keeps the connection that
-   * `list()` opened, so this releases it directly. Streams still running on a
-   * previously registered transport are handled by `unregister`'s retire path.
-   */
+  /** Withdraw failed or disabled sources, including a connection with no provider. */
   releaseIfUnregistered(hostId, transport) {
-    if (this.registered.has(hostId)) {
-      this.unregister(hostId, null);
-      return;
-    }
-    try {
-      transport.release?.();
-    } catch {
+    const releases = /* @__PURE__ */ new Set([this.registered.get(hostId)?.transport?.release, this.idleTransports.get(hostId)?.release]);
+    this.unregister(hostId, null);
+    if (!releases.has(transport.release)) {
+      try {
+        transport.release?.();
+      } catch {
+      }
     }
   }
   /**
@@ -102019,8 +102031,16 @@ var BorrowerRuntime = class {
     }
     if (selected.length === 0) {
       this.states.set(hostId, { outcome: "no-models" });
-      this.releaseIfUnregistered(hostId, transport);
+      this.unregister(hostId, null, transport);
       return;
+    }
+    const idle = this.idleTransports.get(hostId);
+    this.idleTransports.delete(hostId);
+    if (idle?.release !== transport.release) {
+      try {
+        idle?.release?.();
+      } catch {
+      }
     }
     const existing = this.registered.get(hostId);
     if (existing !== void 0) {
@@ -102138,6 +102158,7 @@ var BorrowerRuntime = class {
         models: holder.models.length
       });
     } catch (error62) {
+      this.idleTransports.set(hostId, transport);
       this.logger?.warn("model-share: provider registration failed", {
         hostId,
         providerId: REMOTE_HOST_PROVIDER_ID,
@@ -102150,15 +102171,30 @@ var BorrowerRuntime = class {
     }
   }
   /** Withdraw one Host's provider. Safe to call when nothing is registered. */
-  unregister(hostId, outcome = "disabled") {
+  unregister(hostId, outcome = "disabled", keepConnection) {
     this.bumpHostEpoch(hostId);
     if (outcome !== null) this.states.set(hostId, { outcome });
+    const idle = this.idleTransports.get(hostId);
+    this.idleTransports.delete(hostId);
+    if (idle?.release !== keepConnection?.release) {
+      try {
+        idle?.release?.();
+      } catch {
+      }
+    }
+    if (keepConnection !== void 0) this.idleTransports.set(hostId, keepConnection);
     const existing = this.registered.get(hostId);
     if (existing === void 0) return;
     this.aggregate?.removeSource(hostId);
-    try {
-      existing.transport?.release?.();
-    } catch {
+    for (const [streamId, link3] of existing.holder.streams) {
+      void link3.close(streamId).catch(() => void 0);
+    }
+    existing.holder.streams.clear();
+    if (existing.transport?.release !== keepConnection?.release) {
+      try {
+        existing.transport?.release?.();
+      } catch {
+      }
     }
     for (const retired of existing.holder.retired) {
       try {
@@ -102188,7 +102224,7 @@ var BorrowerRuntime = class {
   /** Withdraw everything; used on plugin unload. */
   close() {
     this.closed = true;
-    for (const hostId of [...this.registered.keys()]) this.unregister(hostId);
+    for (const hostId of /* @__PURE__ */ new Set([...this.registered.keys(), ...this.idleTransports.keys()])) this.unregister(hostId);
     try {
       this.aggregateHandle?.();
     } catch {
@@ -102267,9 +102303,13 @@ var BorrowerCoordinator = class {
     if (this.closed || this.options.isClosed()) return;
     const { borrower: policy } = await this.options.store.read();
     if (this.closed || this.options.isClosed()) return;
-    for (const hostId of this.borrower.activeHosts()) {
+    for (const hostId of this.transports.keys()) {
       if (policy.sources[hostId]?.enabled !== true) {
         this.borrower.unregister(hostId);
+        try {
+          this.transports.get(hostId)?.release?.();
+        } catch {
+        }
         this.transports.delete(hostId);
         this.lastSyncAt.delete(hostId);
       }
@@ -102284,6 +102324,7 @@ var BorrowerCoordinator = class {
       if (!force && !modelShareSyncDue(this.lastSyncAt.get(hostId), lastOk, now)) continue;
       this.lastSyncAt.set(hostId, now);
       const resolved = await this.options.client.deviceName?.(hostId).catch(() => void 0);
+      if (this.closed || this.options.isClosed()) return;
       const deviceName = resolved ?? source.hostName ?? hostId;
       if (resolved !== void 0 && resolved !== source.hostName) renamed.set(hostId, resolved);
       let transport = this.transports.get(hostId);
@@ -102954,6 +102995,28 @@ var ClientModeRuntime = class {
     const preview = this.preview;
     this.preview = void 0;
     await preview?.close();
+  }
+  /** Observe only the existing borrower lease; never dial or select a workspace. */
+  async modelShareConnection(hostId, includeDetails = false) {
+    const dial = this.peerSlots.get(hostId)?.dial;
+    const connecting = !this.closed && dial !== void 0 && !dial.aborted && [...dial.waiters].some((waiter) => waiter.leaseKind === "borrow");
+    const disconnected = { connected: false, transport: "Disconnected", ...connecting ? { connecting: true } : {} };
+    const remote = this.peerSlots.get(hostId)?.remote;
+    const isCurrent = () => !this.closed && remote !== void 0 && this.peerSlots.get(hostId)?.remote === remote && (this.remoteLeases.get(remote)?.borrow ?? 0) > 0 && isRemoteAlive(remote);
+    if (remote === void 0 || !isCurrent()) return disconnected;
+    const details2 = includeDetails ? await remote.transport.connectionDetails() : void 0;
+    if (!isCurrent()) return disconnected;
+    return {
+      connected: true,
+      transport: remote.client.getStats().mode,
+      ...details2 === void 0 || this.identity === void 0 ? {} : {
+        network: {
+          ...details2,
+          local: { deviceId: this.identity.deviceId, name: this.identity.name, platform: process.platform },
+          remote: { deviceId: remote.target.deviceId, name: remote.target.name, platform: remote.target.platform }
+        }
+      }
+    };
   }
   async detailedStatus() {
     const connected = this.connected;
@@ -111232,12 +111295,16 @@ var MAX_MYERS_PATHOLOGICAL_LINES = 8192;
 var MAX_MYERS_PATHOLOGICAL_D = 2048;
 async function raceTurnStarting(observer, sessionId, nativeTurnId, timeoutMs = DEFAULT_TURN_STARTING_TIMEOUT_MS) {
   if (observer === void 0) return;
+  const controller = new AbortController();
   let timer2;
   try {
     await Promise.race([
-      Promise.resolve(observer.onTurnStarting(sessionId, nativeTurnId)).catch(() => void 0),
+      Promise.resolve(observer.onTurnStarting(sessionId, nativeTurnId, controller.signal)).catch(() => void 0),
       new Promise((resolve13) => {
-        timer2 = setTimeout(resolve13, timeoutMs);
+        timer2 = setTimeout(() => {
+          controller.abort();
+          resolve13();
+        }, timeoutMs);
         timer2.unref?.();
       })
     ]);
@@ -111349,9 +111416,9 @@ var WorkspaceTurnDiffStore = class {
   now;
   totalBytes = 0;
   closed = false;
-  onTurnStarting(sessionId, nativeTurnId) {
+  onTurnStarting(sessionId, nativeTurnId, signal) {
     if (this.closed || sessionId.length === 0) return Promise.resolve();
-    return this.enqueue(sessionId, () => this.handleTurnStart(sessionId, normalizeNativeTurnId(nativeTurnId)));
+    return this.enqueue(sessionId, () => this.handleTurnStart(sessionId, normalizeNativeTurnId(nativeTurnId), signal));
   }
   onTurnStarted(sessionId, nativeTurnId) {
     if (this.closed || sessionId.length === 0) return;
@@ -111408,7 +111475,7 @@ var WorkspaceTurnDiffStore = class {
       turnId: turn.turnId,
       files: scopedFiles,
       totalFiles: scope3 === "all" ? turn.totalFiles : scopedFiles.length,
-      truncated: scope3 === "all" ? turn.truncated : false,
+      truncated: turn.baselineIncomplete === true || scope3 === "all" && turn.truncated,
       totalAdditions,
       totalDeletions
     };
@@ -111419,6 +111486,9 @@ var WorkspaceTurnDiffStore = class {
     this.assertLive();
     const turn = this.findAndTouchTurn(sessionId, turnId);
     const scopedFiles = turn.files.filter((file2) => matchesScope(file2.entry, scope3));
+    if (turn.baselineIncomplete) {
+      return { ...emptyTurnDiffResult(scope3, turn.turnId, path), truncated: true };
+    }
     if (path !== void 0) {
       const target3 = scopedFiles.find((file2) => file2.entry.path === path);
       if (target3 === void 0) {
@@ -111639,7 +111709,7 @@ var WorkspaceTurnDiffStore = class {
     }
     return turn;
   }
-  async handleTurnStart(sessionId, nativeTurnId) {
+  async handleTurnStart(sessionId, nativeTurnId, dispatchSignal) {
     const session2 = this.getOrCreateSession(sessionId);
     if (session2.activeTurn !== void 0) {
       if (nativeTurnId !== void 0) {
@@ -111648,15 +111718,27 @@ var WorkspaceTurnDiffStore = class {
       return;
     }
     const startedAt = this.now();
-    const signal = AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(this.operationTimeoutMs)]);
+    const signal = AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(this.operationTimeoutMs), ...dispatchSignal ? [dispatchSignal] : []]);
+    session2.activeTurn = {
+      startedAt,
+      ...nativeTurnId === void 0 ? {} : { nativeTurnId },
+      baselineIncomplete: true,
+      preDirtyFiles: /* @__PURE__ */ new Map(),
+      omittedPreDirtyPaths: /* @__PURE__ */ new Set()
+    };
+    if (signal.aborted) return;
     let repo;
     try {
       repo = await this.resolveRepo(sessionId, signal);
     } catch {
+      if (signal.aborted) return;
+      session2.activeTurn = void 0;
       this.pruneSessionIfEmpty(sessionId);
       return;
     }
+    if (signal.aborted) return;
     if (this.closed || repo === void 0 || !repo.isGitRepo) {
+      session2.activeTurn = void 0;
       this.pruneSessionIfEmpty(sessionId);
       return;
     }
@@ -111667,12 +111749,12 @@ var WorkspaceTurnDiffStore = class {
     const omittedPreDirtyPaths = /* @__PURE__ */ new Set();
     let preBytes = 0;
     for (const relPath of status2.entries.keys()) {
-      if (this.closed) return;
+      if (signal.aborted) return;
       if (preDirtyFiles.size >= MAX_PRE_DIRTY_FILES) {
         omittedPreDirtyPaths.add(relPath);
         continue;
       }
-      const snapshot2 = await this.readDiskSnapshot(repo.canonicalRoot, relPath, cachedSnapshots?.get(relPath));
+      const snapshot2 = await this.readDiskSnapshot(repo.canonicalRoot, relPath, cachedSnapshots?.get(relPath), signal);
       if (snapshot2.kind === "text") {
         const textBytes = Buffer.byteLength(snapshot2.text, "utf8");
         if (preBytes + textBytes > MAX_PRE_DIRTY_BYTES) {
@@ -111689,7 +111771,7 @@ var WorkspaceTurnDiffStore = class {
       }
       preDirtyFiles.set(relPath, snapshot2);
     }
-    if (this.closed) return;
+    if (signal.aborted) return;
     session2.activeTurn = {
       startedAt,
       ...nativeTurnId === void 0 ? {} : { nativeTurnId },
@@ -111715,6 +111797,28 @@ var WorkspaceTurnDiffStore = class {
     }
     if (this.closed || repo === void 0 || !repo.isGitRepo) {
       this.pruneSessionIfEmpty(sessionId);
+      return;
+    }
+    if (activeTurn.baselineIncomplete) {
+      session2.lastEndSnapshots = void 0;
+      this.insertTurnRecord(sessionId, session2, {
+        turnId: randomUUID17(),
+        baselineIncomplete: true,
+        ...resolvedNativeTurnId === void 0 ? {} : { nativeTurnId: resolvedNativeTurnId },
+        turnIndex: session2.nextTurnIndex++,
+        startedAt: activeTurn.startedAt,
+        endedAt,
+        outcome,
+        ...repo.branch === void 0 ? {} : { branch: repo.branch },
+        ...repo.headShortSha === void 0 ? {} : { headShortSha: repo.headShortSha },
+        hasHead: repo.hasHead,
+        files: [],
+        totalFiles: 0,
+        truncated: true,
+        totalAdditions: 0,
+        totalDeletions: 0,
+        storedBytes: 0
+      });
       return;
     }
     const postHeadSha = repo.hasHead ? await this.readFullHeadSha(repo) : void 0;
@@ -112037,7 +112141,7 @@ var WorkspaceTurnDiffStore = class {
       return { kind: "missing" };
     }
   }
-  async readDiskSnapshot(canonicalRoot, relPath, cached2) {
+  async readDiskSnapshot(canonicalRoot, relPath, cached2, signal) {
     let check2;
     try {
       check2 = await validateTargetPath(canonicalRoot, relPath);
@@ -112069,6 +112173,8 @@ var WorkspaceTurnDiffStore = class {
       let binary = false;
       let sniffed = 0;
       while (true) {
+        signal?.throwIfAborted();
+        this.lifetime.signal.throwIfAborted();
         const { bytesRead } = await handle.read(buf, 0, chunkSize, totalBytes);
         if (bytesRead === 0) break;
         const slice = buf.subarray(0, bytesRead);
@@ -115712,6 +115818,21 @@ async function discoverTerminalShells(provider, signal = new AbortController().s
   }
   return [...shells.values()];
 }
+function terminalEnv(env, filteredKeys = false) {
+  const inherited = { ...process.env, ...env };
+  const rawCount = inherited.GIT_CONFIG_COUNT;
+  if (rawCount === void 0 || !/^\+?\d+$/.test(rawCount)) return env;
+  const count = Number(rawCount);
+  if (!Number.isSafeInteger(count) || count <= 0) return env;
+  const keys = filteredKeys ? env : inherited;
+  if (count > Object.keys(keys).length) return { ...env, GIT_CONFIG_COUNT: "0" };
+  for (let index = 0; index < count; index++) {
+    if (keys[`GIT_CONFIG_KEY_${index}`] === void 0 || inherited[`GIT_CONFIG_VALUE_${index}`] === void 0) {
+      return { ...env, GIT_CONFIG_COUNT: "0" };
+    }
+  }
+  return env;
+}
 function pipeTerminalSpawner() {
   return Object.assign(async (spec) => {
     spec.signal.throwIfAborted();
@@ -115719,7 +115840,7 @@ function pipeTerminalSpawner() {
       cwd: spec.cwd,
       stdio: "pipe",
       windowsHide: true,
-      env: { ...process.env, ...spec.env, TERM: spec.terminalType }
+      env: { ...process.env, ...terminalEnv(spec.env), TERM: spec.terminalType }
     });
     const output2 = new PassThrough();
     output2.setEncoding("utf8");
@@ -115782,7 +115903,14 @@ function subprocessTerminalSpawner(subprocess) {
     spec.signal.addEventListener("abort", abort, { once: true });
     let handle;
     try {
-      handle = await subprocess.spawnTerminal({ ...spec, signal: allocation.signal, argv: [...spec.argv], shellActivity: true, graceMs: 1e3 });
+      handle = await subprocess.spawnTerminal({
+        ...spec,
+        env: terminalEnv(spec.env, true),
+        signal: allocation.signal,
+        argv: [...spec.argv],
+        shellActivity: true,
+        graceMs: 1e3
+      });
     } finally {
       spec.signal.removeEventListener("abort", abort);
     }
@@ -124256,6 +124384,7 @@ var PluginControlRuntime = class {
       if (endpoint === "settings.identity.reset") return ok3(await this.resetIdentity(payload));
       if (endpoint === "settings.logs.get") return ok3(await this.getLogs(payload));
       if (endpoint === "settings.logs.clear") return ok3(await this.clearLogs());
+      if (endpoint === "modelshare.connections") return ok3(await this.modelShareConnections(payload));
       if (endpoint === "modelshare.get") return ok3(await this.modelShareGet());
       if (endpoint === "modelshare.set") return ok3(await this.modelShareSet(payload));
       if (endpoint === "modelshare.resync") return ok3(await this.modelShareResync());
@@ -124932,6 +125061,18 @@ var PluginControlRuntime = class {
         ...model.name === void 0 ? {} : { name: model.name }
       }))
     })));
+  }
+  async modelShareConnections(payload) {
+    const value = record10(payload);
+    if (value.hostId !== void 0 && (typeof value.hostId !== "string" || value.hostId.length > 256)) {
+      throw new ClientModeError("INVALID_MESSAGE", "Invalid Host device id.");
+    }
+    const binding = this.modelShareBinding();
+    const client = this.client;
+    const policy = await binding.store.read();
+    const entries = await Promise.all(Object.entries(policy.borrower.sources).filter(([, source]) => source.enabled).map(async ([hostId]) => [hostId, await client?.modelShareConnection(hostId, value.hostId === hostId) ?? { connected: false, transport: "Disconnected" }]));
+    if (this.client !== client || this.modelShareBinding().store !== binding.store) return {};
+    return Object.fromEntries(entries);
   }
   async modelShareGet() {
     const { store, llm, describe: describe3 } = this.modelShareBinding();
@@ -127978,6 +128119,7 @@ var HostServerConnection = class {
     return !this.online && !this.stopped && this.running !== void 0;
   }
   reconnect() {
+    this.online = false;
     this.terminalError = void 0;
     this.stopped = false;
     if (this.running === void 0) {
@@ -128192,6 +128334,10 @@ var HostServerConnection = class {
             this.authRecoveryAttempted = true;
             this.terminalError = void 0;
             finish(new ControlConnectionError("CREDENTIALS_REFRESHED", "Retry hello with refreshed credentials."));
+            return;
+          }
+          if (this.reconnectRequested && event2.code === 4e3 && event2.reason === "manual reconnect" && socketError === void 0) {
+            finish();
             return;
           }
           const finalCode = socketError ?? closeCode(event2.code);
@@ -128719,6 +128865,7 @@ var HostServerConnection = class {
       this.logger.warn("webrtc offer ignored: forceRelay is enabled", { connectionId: shortId3(tunnel.connectionId) });
       return;
     }
+    tunnel.rtcOfferCount = (tunnel.rtcOfferCount ?? 0) + 1;
     if (this.rtcFactory === void 0 && this.rtcFactoryProvider !== void 0) {
       this.rtcFactory = await this.rtcFactoryProvider().catch(() => void 0);
     }
@@ -128758,7 +128905,7 @@ var HostServerConnection = class {
     tunnel.rtc = rtc;
     rtc.onMessage((data2) => tunnel.channel?.receive(void 0, data2));
     rtc.onClose(() => {
-      void this.handleRtcFailed(tunnel, rtc, new Error("WebRTC data channel closed."));
+      void this.handleRtcFailed(tunnel, rtc, new RtcConnectError("RTC_CLOSED", "WebRTC data channel closed."));
     });
     void rtc.connect().then(() => {
       this.handleRtcOpened(tunnel, rtc.selectedTransport() ?? "p2p");
@@ -128809,6 +128956,13 @@ var HostServerConnection = class {
     }
     if (payload.transport === "relay") {
       const rtc = tunnel.rtc;
+      if (tunnel.transport !== "relay" && (rtc !== void 0 || (tunnel.rtcOfferCount ?? 0) > 0)) {
+        this.logger.warn("client selected relay during webrtc negotiation", {
+          connectionId: shortId3(tunnel.connectionId),
+          rtcOfferCountThisTunnel: tunnel.rtcOfferCount ?? 0,
+          ...webrtcSummaryLogFields(rtc === void 0 ? void 0 : rtcDiagnostics(rtc))
+        });
+      }
       tunnel.rtc = void 0;
       tunnel.transport = "relay";
       tunnel.transportMode = void 0;
@@ -128911,7 +129065,8 @@ var HostServerConnection = class {
     if (tunnel.transport === "lan" || tunnel.transport === "p2p" || tunnel.transport === "turn") {
       this.logger.warn("webrtc data channel failed; disconnecting peer", {
         connectionId: shortId3(tunnel.connectionId),
-        reason: diagnosticReason3(error62)
+        reasonCode: rtcFailureCode(error62),
+        ...webrtcSummaryLogFields(diagnostics)
       });
       if (diagnostics !== void 0) {
         this.logger.debug("webrtc data channel failure diagnostics", {
@@ -128927,7 +129082,9 @@ var HostServerConnection = class {
     await rtc.close();
     this.logger.warn("webrtc negotiation failed; falling back to relay", {
       connectionId: shortId3(tunnel.connectionId),
-      reason: diagnosticReason3(error62)
+      reasonCode: rtcFailureCode(error62),
+      rtcOfferCountThisTunnel: tunnel.rtcOfferCount ?? 0,
+      ...webrtcSummaryLogFields(diagnostics)
     });
     if (diagnostics !== void 0) {
       this.logger.debug("webrtc negotiation failure diagnostics", {
@@ -129540,18 +129697,75 @@ function diagnosticReason3(error62) {
   const message = asError2(error62).message.replace(/[\r\n]+/g, " ").slice(0, 160);
   return message || "Unknown Server connection error.";
 }
+function rtcFailureCode(error62) {
+  const code = error62.code;
+  return typeof code === "string" && /^RTC_(?:FAILED|CLOSED|ABORTED|INVALID_STATE|CONNECT_TIMEOUT|SEND_TIMEOUT)$/.test(code) ? code : "RTC_FAILED";
+}
+function safeRtcState(state2) {
+  return /^(?:new|connecting|connected|disconnected|failed|closed|checking|completed|gathering|complete)$/.test(state2) ? state2 : "unknown";
+}
+function candidateTypeCounts(types22) {
+  const counts = {};
+  for (const type of ["host", "srflx", "prflx", "relay"]) {
+    const count = types22[type];
+    if (typeof count === "number" && Number.isSafeInteger(count) && count >= 0) counts[type] = count;
+  }
+  return counts;
+}
+function webrtcSummaryLogFields(diagnostics) {
+  if (diagnostics === void 0) return {};
+  const selected = diagnostics.selectedPath;
+  return {
+    rtcConnectionState: safeRtcState(diagnostics.connectionState),
+    rtcIceConnectionState: safeRtcState(diagnostics.iceConnectionState),
+    rtcIceGatheringState: safeRtcState(diagnostics.iceGatheringState),
+    rtcCandidateStatsCollected: diagnostics.candidatePairsCollected,
+    ...diagnostics.candidatePairsCollected ? {
+      rtcCandidatePairCount: diagnostics.candidatePairs.total,
+      rtcCandidatePairLocalTypes: candidateTypeCounts(diagnostics.candidatePairs.byLocalType),
+      rtcCandidatePairRemoteTypes: candidateTypeCounts(diagnostics.candidatePairs.byRemoteType)
+    } : {},
+    rtcLocalCandidateTypes: candidateTypeCounts(diagnostics.localCandidates.byType),
+    rtcRemoteCandidateTypes: candidateTypeCounts(diagnostics.remoteCandidates.byType),
+    ...selected === void 0 ? {} : {
+      rtcSelectedCandidateTypes: {
+        local: selected.localCandidateType && /^(?:host|srflx|prflx|relay)$/.test(selected.localCandidateType) ? selected.localCandidateType : "unknown",
+        remote: selected.remoteCandidateType && /^(?:host|srflx|prflx|relay)$/.test(selected.remoteCandidateType) ? selected.remoteCandidateType : "unknown"
+      }
+    }
+  };
+}
+function safeRtcSelectedPath(path) {
+  const safeType = (value) => value !== void 0 && /^(?:host|srflx|prflx|relay)$/.test(value) ? value : void 0;
+  const safeScope = (value) => value !== void 0 && /^(?:private|public|loopback|link-local|cgnat|reserved|unknown)$/.test(value) ? value : void 0;
+  const safeProtocol = (value) => value !== void 0 && /^(?:udp|tcp|tls)$/.test(value.toLowerCase()) ? value.toLowerCase() : void 0;
+  const safeNumber = (value) => value !== void 0 && Number.isFinite(value) && value >= 0 ? value : void 0;
+  return {
+    ...path.transport === "lan" || path.transport === "p2p" || path.transport === "turn" ? { transport: path.transport } : {},
+    ...path.mode === "LAN" || path.mode === "P2P" || path.mode === "TURN" ? { mode: path.mode } : {},
+    ...safeType(path.localCandidateType) === void 0 ? {} : { localCandidateType: safeType(path.localCandidateType) },
+    ...safeType(path.remoteCandidateType) === void 0 ? {} : { remoteCandidateType: safeType(path.remoteCandidateType) },
+    ...safeScope(path.localAddressScope) === void 0 ? {} : { localAddressScope: safeScope(path.localAddressScope) },
+    ...safeScope(path.remoteAddressScope) === void 0 ? {} : { remoteAddressScope: safeScope(path.remoteAddressScope) },
+    ...safeProtocol(path.protocol) === void 0 ? {} : { protocol: safeProtocol(path.protocol) },
+    ...safeProtocol(path.relayProtocol) === void 0 ? {} : { relayProtocol: safeProtocol(path.relayProtocol) },
+    ...safeNumber(path.currentRoundTripTimeMs) === void 0 ? {} : { currentRoundTripTimeMs: safeNumber(path.currentRoundTripTimeMs) },
+    ...safeNumber(path.availableOutgoingBitrate) === void 0 ? {} : { availableOutgoingBitrate: safeNumber(path.availableOutgoingBitrate) }
+  };
+}
 function webrtcDiagnosticsLogFields2(diagnostics) {
   if (diagnostics === void 0) return {};
   return {
-    rtcConnectionState: diagnostics.connectionState,
-    rtcIceConnectionState: diagnostics.iceConnectionState,
-    rtcIceGatheringState: diagnostics.iceGatheringState,
+    rtcConnectionState: safeRtcState(diagnostics.connectionState),
+    rtcIceConnectionState: safeRtcState(diagnostics.iceConnectionState),
+    rtcIceGatheringState: safeRtcState(diagnostics.iceGatheringState),
     rtcLocalCandidates: diagnostics.localCandidates,
     rtcRemoteCandidates: diagnostics.remoteCandidates,
     rtcCandidatePairs: diagnostics.candidatePairs,
     rtcFilteredLocalCandidates: diagnostics.filteredLocalCandidates,
     rtcFilteredCandidatePairs: diagnostics.filteredCandidatePairs,
-    ...diagnostics.selectedPath === void 0 ? {} : { rtcSelectedPath: diagnostics.selectedPath }
+    rtcCandidateStatsCollected: diagnostics.candidatePairsCollected,
+    ...diagnostics.selectedPath === void 0 ? {} : { rtcSelectedPath: safeRtcSelectedPath(diagnostics.selectedPath) }
   };
 }
 function rtcDiagnostics(rtc) {
@@ -130365,6 +130579,7 @@ var MAX_ACTIVE_STREAMS3 = 64;
 var MAX_ACTIVE_TRANSFERS3 = MAX_ACTIVE_TRANSFERS_PER_DIRECTION;
 var DEFAULT_CALL_TIMEOUT_MS = 6e4;
 var SPEECH_TRANSCRIBE_TIMEOUT_MS3 = 3 * 6e4;
+var COMMAND_EXECUTE_TIMEOUT_MS = 30 * 6e4;
 var SESSION_LIST_INVALIDATING_ENDPOINTS = /* @__PURE__ */ new Set([
   "session/create",
   "session/fork",
@@ -130710,7 +130925,7 @@ var HarnessRemoteBridge = class {
       }
     }
     const startedAt = performance.now();
-    const timeoutMs = params.endpoint === "speech/transcribe" ? SPEECH_TRANSCRIBE_TIMEOUT_MS3 : DEFAULT_CALL_TIMEOUT_MS;
+    const timeoutMs = params.endpoint === "speech/transcribe" ? SPEECH_TRANSCRIBE_TIMEOUT_MS3 : params.endpoint === "commands/execute" ? COMMAND_EXECUTE_TIMEOUT_MS : DEFAULT_CALL_TIMEOUT_MS;
     const controller = new AbortController();
     const timer2 = setTimeout(() => {
       controller.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
@@ -131763,7 +131978,7 @@ function needsDirectoryFallback(result) {
 }
 function filterRemotePluginInventory(endpoint, result) {
   if (!result.ok) return result;
-  const isRemote = (value) => typeof value === "string" && /^(?:ds-harness-remote|dsh-remote)(?:\/|$)/.test(value);
+  const isRemote = (value) => typeof value === "string" && /^(?:ds-harness-remote|dsh-remote|ds-remote)(?:\/|$)/.test(value);
   const filterEntries = (entries) => entries.filter((entry) => !isRecord32(entry) || !isRemote(entry.moduleName));
   if (endpoint === "pluginManager/listPlugins" && Array.isArray(result.value)) {
     return { ...result, value: filterEntries(result.value) };
@@ -131824,7 +132039,7 @@ function isCompactSnapshot(value) {
   return value !== null && typeof value === "object" && value.type === "snapshot";
 }
 function remoteOwnedBundleRow(row, plugin) {
-  const remoteModule = (value) => typeof value === "string" && /^(?:ds-harness-remote|dsh-remote)(?:\/|$)/.test(value);
+  const remoteModule = (value) => typeof value === "string" && /^(?:ds-harness-remote|dsh-remote|ds-remote)(?:\/|$)/.test(value);
   if (remoteModule(plugin ? row.moduleName : row.name)) return true;
   return !plugin && (!Array.isArray(row.rows) || row.rows.some((value) => !isRecord32(value) || remoteModule(value.moduleName)) || Array.isArray(row.overrides) && row.overrides.some((value) => remoteModule(value)));
 }
