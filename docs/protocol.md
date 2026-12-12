@@ -609,7 +609,7 @@ channel 内按 messageId 重组，默认最多接受 4 MiB 的完整消息和 8 
 收到确认后将该连接的收发上限提高到 16 MiB。旧 Host 返回 `METHOD_NOT_FOUND` 或
 `FEATURE_NOT_SUPPORTED` 时继续使用 4 MiB。协商对 LAN、P2P、TURN 和 Relay 一致，重连
 重新协商。分片格式和 48 KiB 负载不变，接收端按声明长度将并行重组总预算限制在 32 MiB。
-Relay 上超过 4 MiB 的完整消息按约 1 MiB/s 平滑发送，同时执行既有 socket 背压检查。
+Relay 上 Host 按连接对编码后的帧限速，突发额度 384 KiB，持续约 1 MiB/s。排队的小响应（不超过 32 KiB）和事件优先于大响应，有大响应等待时最多连续发送 8 条高优先级消息。单条消息的分片不交错。Client 对超过 4 MiB 的完整消息按约 1 MiB/s 平滑发送。
 
 ACP `workspaceFiles/*` 只读调用收到 `RESPONSE_TOO_LARGE` 时可通过 ACP transfer 路径
 重试一次。终端写入等有副作用的调用保留原错误。
@@ -781,6 +781,13 @@ TypeScript 客户端网关默认使用 3 分钟超时预算（Host 侧其余 una
 unary 调用随对端连接关闭一并取消）；超过 2 MiB 的请求（如较长 `speech/transcribe` 音频）由
 客户端自动切换至 `harness.remote.transfer.*` 分片传输（受有界传输上限约束，且客户端分片传输
 总预算额外留出分片上传余量）。
+
+Harness Remote 固定白名单允许 DSH 0.3 设备目录的 `deviceHub/list`、`deviceHub/requestLogout`
+unary 调用与 `deviceHub/presence` stream 订阅；不开放 `deviceHub/*` 的其他方法，且严格区分 unary
+与 stream（通过 `harness.remote.call` 调用 `deviceHub/presence` 或通过 `harness.remote.stream.open`
+打开其他 `deviceHub/*` 端点均以 `METHOD_NOT_ALLOWED` 拒绝）。所有者校验、能否让某台设备退出由 Host
+的设备目录判断，结果原样返回。DSH 0.3 以 `subagents/interruptByUser`（参数 `childSessionId`）取代
+`subagents/interruptByParent`，两者都在白名单内，旧 Host 继续使用旧名。
 
 Harness Remote 固定白名单允许 DS Bot 插件的 `dsBot/call` unary 调用与 `dsBot/feed` stream 订阅；
 不开放 `dsBot/*` 命名空间的其他方法，且严格区分 unary 与 stream（通过 `harness.remote.call`
@@ -1416,7 +1423,7 @@ Client 不能接管本地创建或其它设备的终端。list 仅返回本设�
 Host 访问设置禁止由 Remote `settings/update|replace|mutate` 修改（命名空间
 `ds-harness-remote`、`dsh-remote`，包括 legacy ApiProxy）；只能通过 Host 本地设置入口修改。
 加密发送串行化，队列最多 8 MiB / 256 消息；Relay 等待 WebSocket 缓冲回落至 512 KiB，
-最多等待 10 秒，失败关闭通道。Client stream 队列最多 4 MiB / 256 帧，超限终止流并要求恢复。
+缓冲量连续 15 秒没有降到新低或总等待超过 30 秒时关闭通道。Client stream 队列最多 4 MiB / 256 帧，超限终止流并要求恢复。
 这些上限不保证终端每一行输出都可保留；恢复使用上游有界屏幕快照。
 
 ### Restricted loopback preview
@@ -1519,6 +1526,8 @@ AGY 1.3.0 的 stream-json 不接受 image block，Host 将缓存目录加入 AGY
 用 text 内的受限引用让其 `view_file` 读取图片。缓存目录不作为 Workspace 暴露。
 Remote 将图片投影到原生 user/message 与 session/attachment，仅返回所属 Session 引用的图片；
 历史从该 AGY transcript 的引用恢复仍有效的附件，用户文案移除内部缓存引用。
+非工具 `agent.acp.frame` 可附带 Host 生成的 `replayed: true`（离线缓冲回放）与 `hostTurnActive: boolean`（投递时 Host 是否持有进行中的 Prompt）。外部客户端驱动的回合可能没有 Host Prompt，故 `false` 仅提示静默后只读核对历史，不能直接判定回合结束。旧 Host 缺省时沿用原有行为。客户端按订阅代次隔离回调，不跨订阅复用事件序号或重发输入。
+
 ACP transfer 不得接受 Client 提交的文件路径，不提供通用文件上传 RPC，也不写入项目目录。独立的工作区根目录上传仅通过 `workspace.upload.v1`，见 [Workspace upload](#workspace-upload)。权限类上游请求经 `agent.acp.respond` 回传，仅允许 `allow-once` / `reject-once` / `cancel`；禁止 `allow-always` 或其他持久授权。Host 按上游 `options[].kind` 的 `allow_once` / `reject_once` 映射本次请求真实 `optionId`（不可假设拒绝 ID 为 `reject-once`），仅接受唯一、有效的单次选项；`cancel` 取消待审批请求而不授权。权限回复不得附带任意 `result` 绕过映射。审批句柄绑定 Host 后端实例、会话与所有者连接，跨连接、重放、断线或重配后的旧句柄必须拒绝；无主或未知上游请求 fail closed，不向其他设备广播。Cursor 专属 plan/question 只保留明确的受限响应形状，不扩展通用 RPC。有序 `session/update` 与 `session/request_permission` 经 `agent.acp.frame` 下发；Host 生成的 requestHandle/sessionId/upstreamMethod 不得被上游字段覆盖。
 
 Web / Desktop 可在 Client 内存中把 ACP Workspace / Session 投影到原生 Harness UI，
@@ -2336,6 +2345,25 @@ configuration RPC or fabricated choices. The display name is `Claude`, backend I
 
 `codex.app.call` accepts `{method: "dsh/sessionHistory", params, previewHistory: true}` on supporting Hosts. Ordinary history is returned directly up to 2 MiB. Tool-result bodies over 4 KiB are represented by an opaque `remoteDetail: {threadId, detailId}` handle; the original remains in a per-authenticated-peer memory cache (64 entries, 16 MiB, ten minutes). `dsh/historyDetail` accepts exactly that pair, verifies the peer/thread/expiry and revalidates `thread/read` before returning the original through the existing bounded transfer. Handles never authorize mutations. Clients fall back to the existing read-only transfer only on `INVALID_MESSAGE` (older Host) or `RESPONSE_TOO_LARGE`; timeouts and authority failures are not replayed.
 
+
+### Core 0.3 recommendations and session controls
+
+When the Harness bridge is available, `harness.transport.describe` advertises
+`harness.remote.core03.v1`. It describes the bridge allowlist. The connected
+Core still decides whether a service is present and a request is valid.
+
+- Calls: `actionCards/act`, `pluginRecommendations/describe`, `goals/get`,
+  `sessionStatus/mark`, `sessionAutoResume/decide`, `subagents/interruptByUser`,
+  `subagents/selectModelByUser`, `mcpManager/probe` and `mcpManager/restart`.
+- Streams: `sessionStatus/follow`, `sessionAutoResume/watch` and `mcpManager/watch`.
+
+For an official recommendation send only `{ args: { agentId, cardId, verb } }`.
+The Host verifies the exact proposal in the session projection. `dismiss`
+requires no plugin mutation. `enable` is limited to shipped optional or profile-installed official bundles
+under the existing management policy. Install, build approval, page generation
+and arbitrary actions stay local. Return Core's receipt unchanged. After an
+uncertain response read the projection again without replaying the decision.
+Clients without the capability should direct users to the Host.
 
 ### Official plugin management (2026-10-22)
 

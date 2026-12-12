@@ -1,10 +1,11 @@
+import { ImageLoad } from '../util/ImageLoad';
 import { DshWebLan } from '../net/DshWebLan';
 import { DshWebGrant, parseDshWebGrant } from '../net/DshWebGrant';
 import { PluginSettingOperation, PluginSettingsForm } from '../net/PluginSettings';
 import { BotCatalogRow, parseBotCatalog } from '../net/BotCatalog';
 import { TerminalSession } from '../net/TerminalSession';
 import { HostPluginBundle } from '../net/PluginInventory';
-import { common } from '@kit.AbilityKit';
+import { common, wantAgent } from '@kit.AbilityKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
 import { notificationManager } from '@kit.NotificationKit';
@@ -17,7 +18,7 @@ import { TransportUpgrader, TransportUpgraderOptions, TransportUpgradeTelemetry 
 import { TRANSPORT_UPGRADE_CAPABILITY } from '../protocol/TransportUpgrade';
 import { normalizeTransportPreference, TRANSPORT_AUTO, TRANSPORT_RELAY, TransportPlan, transportPlan } from '../net/TransportPreference';
 import { RemoteClientCore, RemoteClientError } from '../net/RemoteClientCore';
-import { RemoteGateway, RemoteGatewayError, RemoteHostFeatures } from '../net/RemoteGateway';
+import { RemoteGateway, RemoteGatewayError, RemoteHostFeatures, toGatewayError } from '../net/RemoteGateway';
 import { HarnessAlphaClient, HarnessClientFrame, HarnessHistoryEntry, HarnessRemoteSession,
   DirectoryEntry, HarnessSchedule, HarnessScheduleDelivery, HarnessSessionEvent, HarnessWorkspace,
   HarnessWorkspaceSnapshot, HistoryPage, PromptImagePart, WorkspaceTextPage, WorkspaceGitStatus, WorkspaceGitDiff } from '../net/HarnessClient';
@@ -114,6 +115,19 @@ export class ChatItem {
  * Application state machine: login -> devices -> connect -> chat.
  * The UI subscribes via `onUiUpdate` and copies the public fields into @State.
  */
+// 审批、提问使用互不重叠的正整数区间，避开固定的完成通知 ID。
+const NOTICE_RANGE: number = 1000000000;
+const APPROVAL_NOTICE_BASE: number = 102000;
+const QUESTION_NOTICE_BASE: number = APPROVAL_NOTICE_BASE + NOTICE_RANGE;
+
+function noticeIdFor(base: number, key: string): number {
+  let hash: number = 0;
+  for (let i = 0; i < key.length; i++) {
+    hash = (hash * 131 + key.charCodeAt(i)) % NOTICE_RANGE;
+  }
+  return base + hash;
+}
+
 /** commands/execute 的回执是 `{commandId, result:{kind,text}}`，文案在里层。 */
 function commandReplyText(result: Record<string, Object> | undefined): string {
   if (result === undefined) {
@@ -130,6 +144,10 @@ export class AppRuntime {
   private store: SecureStore = new SecureStore();
   /** 应用沙箱目录（导出诊断文件用）。 */
   private filesDir: string = '';
+  /** 通知点击回拉用的自身 ability 身份（从 UIAbilityContext 读取，别硬编码包名）。 */
+  private noticeOperations: Map<number, Promise<void>> = new Map<number, Promise<void>>();
+  private notifyBundleName: string = '';
+  private notifyAbilityName: string = '';
   private config: StoredServerConfig | undefined = undefined;
   private identity: DeviceIdentity | undefined = undefined;
   private credentials: TokenPair | undefined = undefined;
@@ -274,6 +292,8 @@ export class AppRuntime {
   steerMode: boolean = false;
   /** 会话搜索结果；null 表示未在搜索。 */
   searchResults: HarnessRemoteSession[] | undefined = undefined;
+  private searchGeneration: number = 0;
+  private searchNavigationGeneration: number = 0;
   /** 当前会话的上下文占用百分比（0 表示未知）。 */
   contextPercent: number = 0;
   /** 当前会话的权限预设；空表示未从主机读到。 */
@@ -574,6 +594,14 @@ export class AppRuntime {
       this.filesDir = context.filesDir;
     } catch (error) {
       this.filesDir = '';
+    }
+    try {
+      const abilityContext: common.UIAbilityContext = context as common.UIAbilityContext;
+      this.notifyBundleName = abilityContext.abilityInfo.bundleName;
+      this.notifyAbilityName = abilityContext.abilityInfo.name;
+    } catch (error) {
+      this.notifyBundleName = '';
+      this.notifyAbilityName = '';
     }
     LinkLog.init(context);
     this.startNetworkMonitor();
@@ -1523,6 +1551,22 @@ export class AppRuntime {
     }
   }
 
+  /** 经 Host loopback 白名单端口拉一张图片（base64），用于 rinko 等 Host 本地图片服务。 */
+  async readHostImage(port: number, path: string, task: ImageLoad): Promise<string> {
+    const harness: HarnessAlphaClient | undefined = this.harness;
+    if (harness === undefined) {
+      throw new Error('尚未连接主机');
+    }
+    try {
+      return await harness.loopbackHttpGet(port, path, task);
+    } catch (error) {
+      if (error instanceof RemoteGatewayError && error.code === 'RPC_TIMEOUT') {
+        throw new Error(t('加载超时（Host 无响应）'));
+      }
+      throw toGatewayError(error);
+    }
+  }
+
   /** 申请通知权限（用户第一次开启开关时调）。 */
   async requestNotificationPermission(context: common.UIAbilityContext): Promise<boolean> {
     try {
@@ -1538,13 +1582,40 @@ export class AppRuntime {
     }
   }
 
-  /** 发一条完成通知；App 在前台或开关关闭时什么也不做。 */
-  private publishCompletionNotice(title: string, text: string): void {
-    if (!this.notificationsEnabled || !this.appBackground) {
+  /** 发一条系统通知；App 在前台或开关关闭时什么也不做。 */
+  private publishNotice(title: string, text: string, id: number): void {
+    if (!this.notificationsEnabled) {
+      LinkLog.write('notice', '跳过 #' + id + '：开关关闭');
       return;
     }
+    if (!this.appBackground) {
+      LinkLog.write('notice', '跳过 #' + id + '：App 在前台');
+      return;
+    }
+    this.queueNotice(id, () => this.sendNotice(title, text, id));
+  }
+
+  // 同一通知的撤销须等在途 WantAgent 和 publish 完成，避免已处理的提醒重新出现。
+  private queueNotice(id: number, operation: () => Promise<void>): void {
+    const previous: Promise<void> = this.noticeOperations.get(id) ?? Promise.resolve();
+    const pending: Promise<void> = previous.then(operation).catch(() => {
+      logWarn('notification operation failed');
+    });
+    this.noticeOperations.set(id, pending);
+    pending.then(() => {
+      if (this.noticeOperations.get(id) === pending) {
+        this.noticeOperations.delete(id);
+      }
+    });
+  }
+
+  private async sendNotice(title: string, text: string, id: number): Promise<void> {
+    // 默认渠道是「静默」级别：只进通知栏、不响不震。审批/提问要人立刻处理，
+    // 注册成社交通信渠道（对应 LEVEL_HIGH，状态栏图标 + 横幅 + 声音）。
+    notificationManager.addSlot(notificationManager.SlotType.SOCIAL_COMMUNICATION).catch(() => undefined);
     const request: notificationManager.NotificationRequest = {
-      id: 101,
+      id: id,
+      notificationSlotType: notificationManager.SlotType.SOCIAL_COMMUNICATION,
       content: {
         notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
         normal: {
@@ -1553,9 +1624,26 @@ export class AppRuntime {
         }
       }
     };
-    notificationManager.publish(request).catch((error: Error) => {
-      logWarn('publish notification failed');
-    });
+    const bundleName: string = this.notifyBundleName;
+    const abilityName: string = this.notifyAbilityName;
+    if (bundleName.length > 0 && abilityName.length > 0) {
+      const info: wantAgent.WantAgentInfo = {
+        wants: [{ bundleName: bundleName, abilityName: abilityName }],
+        actionType: wantAgent.OperationType.START_ABILITY,
+        requestCode: id,
+        actionFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG]
+      };
+      request.wantAgent = await wantAgent.getWantAgent(info);
+    }
+    if (this.notificationsEnabled && this.appBackground) {
+      await notificationManager.publish(request);
+      LinkLog.write('notice', '已发通知 #' + id);
+    }
+  }
+
+  /** 撤销一条通知（同一条审批/提问在别的端处理完后，别在通知栏留过期提醒）。 */
+  private cancelNotice(id: number): void {
+    this.queueNotice(id, () => notificationManager.cancel(id));
   }
 
   /** 读主机上的文件字节（不转文本），给 PDF 这类需要二进制的内容用。 */
@@ -1863,6 +1951,7 @@ export class AppRuntime {
   }
 
   async openSession(sessionId: string): Promise<void> {
+    this.searchNavigationGeneration++;
     if (this.phase !== PHASE_CHAT || sessionId === this.currentSessionId) {
       return;
     }
@@ -2412,7 +2501,7 @@ export class AppRuntime {
     this.notify();
     try {
       const page: HistoryPage = await harness.sessionPage(sessionId, before, INITIAL_HISTORY_COUNT);
-      if (this.currentSessionId !== sessionId) {
+      if (this.currentSessionId !== sessionId || this.harness !== harness) {
         return;
       }
       const older: ChatItem[] = foldHistory(page.entries);
@@ -2710,7 +2799,8 @@ export class AppRuntime {
   /** 全文搜索会话；空字符串表示退出搜索。 */
   async searchSessions(query: string): Promise<void> {
     const harness: HarnessAlphaClient | undefined = this.harness;
-    const trimmed: string = query.trim();
+    const generation: number = ++this.searchGeneration;
+    const trimmed: string = query.replace(/\0/g, '').trim();
     if (trimmed.length === 0) {
       this.searchResults = undefined;
       this.notify();
@@ -2721,19 +2811,56 @@ export class AppRuntime {
     }
     try {
       const found: HarnessRemoteSession[] = await harness.sessionSearch(trimmed);
+      if (generation !== this.searchGeneration || harness !== this.harness) return;
       const visible: HarnessRemoteSession[] = [];
       for (const session of found) {
         // 空白占位与 subagent 会话不参与搜索（对齐 Desktop/Android）。
+        const catalog: HarnessRemoteSession | undefined = this.sessions.find(item => item.sessionId === session.sessionId);
+        if (catalog !== undefined) {
+          session.title = catalog.title;
+          session.cwd = catalog.cwd;
+          session.updatedAt = catalog.updatedAt;
+          session.blank = catalog.blank;
+          session.origin = catalog.origin;
+          session.running = catalog.running;
+        }
         if (isVisibleSession(session.sessionId, session.blank, session.origin, this.currentSessionId, trimmed)) {
           visible.push(session);
         }
       }
       this.searchResults = visible;
     } catch (error) {
+      if (generation !== this.searchGeneration || harness !== this.harness) return;
       this.searchResults = [];
       this.errorMsg = errorMessage(error);
     }
     this.notify();
+  }
+
+  async openSearchResult(sessionId: string, query: string, snippet: string): Promise<string> {
+    const harness: HarnessAlphaClient | undefined = this.harness;
+    const pending: Promise<void> = this.openSession(sessionId);
+    const generation: number = this.searchNavigationGeneration;
+    await pending;
+    const needle: string = query.replace(/\0/g, '').trim().toLowerCase();
+    const context: string = snippet.replace(/^[…\s]+|[…\s]+$/g, '').toLowerCase();
+    let fallback: string = '';
+    while (harness === this.harness && generation === this.searchNavigationGeneration
+      && sessionId === this.currentSessionId && needle.length > 0) {
+      for (let index: number = this.messages.length - 1; index >= 0; index--) {
+        const item: ChatItem = this.messages[index];
+        if (item.kind !== 'user' && item.kind !== 'assistant') continue;
+        const text: string = item.text.toLowerCase();
+        if (!text.includes(needle)) continue;
+        if (context.length === 0 || text.includes(context)) return item.id;
+        if (fallback.length === 0) fallback = item.id;
+      }
+      if (!this.historyHasMore) return fallback;
+      const before: number = this.oldestHistorySeq;
+      await this.loadOlderHistory();
+      if (before === this.oldestHistorySeq) return fallback;
+    }
+    return '';
   }
 
   /** 读取当前会话的上下文占用与用量。 */
@@ -5055,14 +5182,18 @@ export class AppRuntime {
     }
     if (type === 'approval/requested') {
       const sessionId: string = jsonStr(payload, 'sessionId', '');
+      const approvalId: string = jsonStr(payload, 'approvalId', '');
       if (sessionId.length === 0 || sessionId === this.currentSessionId) {
         this.messages = addApproval(this.messages, payload, frame.rpcId);
         this.notify();
       }
+      this.publishNotice(t('需要审批'), t('打开 App 处理'),
+        noticeIdFor(APPROVAL_NOTICE_BASE, approvalId.length > 0 ? approvalId : frame.rpcId));
       return;
     }
     if (type === 'approval/resolved') {
       this.messages = resolveApproval(this.messages, payload);
+      this.cancelNotice(noticeIdFor(APPROVAL_NOTICE_BASE, jsonStr(payload, 'approvalId', '')));
       this.notify();
       return;
     }
@@ -5072,10 +5203,12 @@ export class AppRuntime {
         this.messages = addQuestion(this.messages, payload, frame.rpcId);
         this.notify();
       }
+      this.publishNotice(t('需要回答'), t('主机有新的提问，打开 App 处理'), noticeIdFor(QUESTION_NOTICE_BASE, frame.rpcId));
       return;
     }
     if (type === 'question/resolved') {
       this.messages = resolveQuestion(this.messages, payload);
+      this.cancelNotice(noticeIdFor(QUESTION_NOTICE_BASE, jsonStr(payload, 'questionRpcId', '')));
       this.notify();
       return;
     }
@@ -5150,7 +5283,7 @@ export class AppRuntime {
       // 一轮结束后刷新上下文占用（不阻塞 UI）。
       this.refreshProjections().catch(() => undefined);
       // 后台时给一条完成提醒；前台不打扰
-      this.publishCompletionNotice('DSH 远程', '「' + (this.currentSessionTitle.length > 0 ? this.currentSessionTitle : '当前会话') + '」这一轮已完成');
+      this.publishNotice(t('本轮已完成'), t('打开 App 查看回复'), 101);
     }
     this.notify();
   }
