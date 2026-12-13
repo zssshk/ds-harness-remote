@@ -66690,12 +66690,13 @@ var WebSocketStream = class {
     if (url2.host !== target3.host) {
       throw new Error("request path escapes the target");
     }
-    const requestHeaders = {};
+    const requestHeaders = /* @__PURE__ */ Object.create(null);
     for (const [name2, value] of toLocalRequestHeaders(this.open.headers, publicOrigin, target3)) {
       const lower = name2.toLowerCase();
       if (lower !== "host") {
         const previous = requestHeaders[lower];
-        requestHeaders[lower] = previous === void 0 ? value : `${previous}, ${value}`;
+        const separator = lower === "cookie" ? "; " : ", ";
+        requestHeaders[lower] = previous === void 0 ? value : `${previous}${separator}${value}`;
       }
     }
     const socket = new import_websocket.default(url2, this.open.websocket ?? [], {
@@ -67041,8 +67042,12 @@ var SAFE_STARTUP_CODES = /* @__PURE__ */ new Set([
   "SERVER_CREDENTIALS_LOCK_UNSUPPORTED"
 ]);
 var CREDENTIALS_LOCK_DIRECTORY_MESSAGE = "The credential refresh lock is a directory. Stop all Harness instances, then move the old lock directory aside and restart.";
-var CREDENTIALS_LOCK_UNSUPPORTED_MESSAGE = "Cannot create a credential lock hard link in DSH_HOME. Check write permissions and file system hard link support.";
+var CREDENTIALS_LOCK_UNSUPPORTED_MESSAGE = "Cannot create a credential lock hard link. Check write permissions. If the file system does not support hard links, set DSH_REMOTE_STORAGE_HOME to a private local directory on a compatible file system and restart Harness.";
+var REMOTE_STORAGE_HOME_INVALID_MESSAGE = "DSH_REMOTE_STORAGE_HOME must be an existing absolute path to a private directory owned by the current user.";
+var REMOTE_STORAGE_HOME_MOVE_MESSAGE = "Remote storage still exists under DSH_HOME. Stop all Harness instances and move the existing Remote storage to DSH_REMOTE_STORAGE_HOME before restarting.";
 var SAFE_STATIC_STARTUP_MESSAGES = /* @__PURE__ */ new Set([
+  REMOTE_STORAGE_HOME_INVALID_MESSAGE,
+  REMOTE_STORAGE_HOME_MOVE_MESSAGE,
   "device identity is incomplete; repair it explicitly before reconnecting",
   "device public and private keys do not match",
   "device identity is locked by another process; stop other DSH instances and retry",
@@ -75990,7 +75995,7 @@ function parseIpv6(value) {
 }
 
 // packages/plugin/src/version.ts
-var PLUGIN_VERSION = "0.6.10";
+var PLUGIN_VERSION = "0.6.11";
 
 // packages/plugin/src/server-api.ts
 var TERMINAL_CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]/u;
@@ -77220,112 +77225,6 @@ import { randomUUID as randomUUID3 } from "node:crypto";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
-// packages/webrtc/dist/direct-preferred-race.js
-var DirectPreferredRace = class {
-  signal;
-  windowMs;
-  result;
-  resolve;
-  reject;
-  settled = false;
-  windowExpired = false;
-  directFailed = false;
-  turnFailed = false;
-  standby;
-  windowTimer;
-  deadlineTimer;
-  deadlineAt;
-  started = /* @__PURE__ */ new Set();
-  abort = () => this.finish(void 0, new Error("RTC race aborted"));
-  constructor(signal, windowMs = 3e3, deadlineMs = 12e3, deferWindow = false) {
-    this.signal = signal;
-    this.windowMs = windowMs;
-    this.result = new Promise((resolve13, reject) => {
-      this.resolve = resolve13;
-      this.reject = reject;
-    });
-    this.deadlineAt = Date.now() + deadlineMs;
-    this.armDeadline(deadlineMs);
-    signal.addEventListener("abort", this.abort, { once: true });
-    if (signal.aborted)
-      this.abort();
-    else if (!deferWindow)
-      this.startWindow();
-  }
-  /** Preserve each configured RTC budget without allowing repeated events to prolong it. */
-  startAttempt(attempt, timeoutMs) {
-    if (this.settled || this.started.has(attempt))
-      return;
-    this.started.add(attempt);
-    if (attempt === "direct")
-      this.startWindow();
-    const deadline = Date.now() + timeoutMs;
-    if (deadline > this.deadlineAt) {
-      this.deadlineAt = deadline;
-      clearTimeout(this.deadlineTimer);
-      this.armDeadline(timeoutMs);
-    }
-  }
-  armDeadline(delayMs) {
-    this.deadlineTimer = setTimeout(() => {
-      this.windowExpired = true;
-      if (!this.chooseStandby())
-        this.finish(void 0, new Error("RTC race timed out"));
-    }, delayMs);
-  }
-  startWindow() {
-    if (this.settled || this.windowTimer !== void 0)
-      return;
-    this.windowTimer = setTimeout(() => {
-      this.windowExpired = true;
-      this.chooseStandby();
-    }, this.windowMs);
-  }
-  ready(attempt, value) {
-    if (this.settled || (attempt === "direct" ? this.directFailed : this.turnFailed))
-      return;
-    if (attempt === "direct")
-      this.finish({ attempt, value });
-    else {
-      this.standby = value;
-      this.chooseStandby();
-    }
-  }
-  failed(attempt) {
-    if (this.settled)
-      return;
-    if (attempt === "direct")
-      this.directFailed = true;
-    else {
-      this.turnFailed = true;
-      this.standby = void 0;
-    }
-    if (this.directFailed && this.turnFailed)
-      this.finish(void 0, new Error("Both RTC attempts failed"));
-    else
-      this.chooseStandby();
-  }
-  chooseStandby() {
-    if (this.standby === void 0 || !(this.windowExpired || this.directFailed))
-      return false;
-    this.finish({ attempt: "turn", value: this.standby });
-    return true;
-  }
-  finish(winner, error62) {
-    if (this.settled)
-      return;
-    this.settled = true;
-    clearTimeout(this.windowTimer);
-    clearTimeout(this.deadlineTimer);
-    this.signal.removeEventListener("abort", this.abort);
-    this.standby = void 0;
-    if (winner)
-      this.resolve(winner);
-    else
-      this.reject(error62 ?? new Error("RTC race failed"));
-  }
-};
-
 // packages/webrtc/dist/websocket-backpressure.js
 var DEFAULT_RELAY_HIGH_WATER_BYTES = 512 * 1024;
 var DEFAULT_RELAY_STALL_TIMEOUT_MS = 15e3;
@@ -77469,8 +77368,8 @@ var BaseTransport = class {
   }
 };
 
-// packages/webrtc/dist/rtc-adapter.js
-var RTC_DATA_CHANNEL_LABEL = "dsh";
+// packages/p2p/dist/rtc-adapter.js
+var RTC_DATA_CHANNEL_LABEL = "data";
 var RTC_DATA_CHANNEL_OPTIONS = { ordered: true };
 function browserRtcFactory(options = {}) {
   const binarySender = options.sendBinary;
@@ -77713,7 +77612,7 @@ function adaptDataChannel(raw, sendBinary) {
   };
 }
 
-// packages/webrtc/dist/rtc-chunking.js
+// packages/p2p/dist/rtc-chunking.js
 var RTC_CHUNK_MAGIC = new Uint8Array([82, 84, 67, 72]);
 var RTC_CHUNK_HEADER_BYTES = 12;
 var RTC_CHUNK_PAYLOAD_BYTES = 8 * 1024;
@@ -77722,10 +77621,14 @@ var RTC_CHUNK_MAX_TOTAL = Math.ceil(RTC_CHUNK_MAX_MESSAGE_BYTES / RTC_CHUNK_PAYL
 var MAX_IN_FLIGHT_MESSAGES = 8;
 var MAX_ASSEMBLY_AGE_MS = 3e4;
 var RtcChunkCodec = class {
+  framing;
+  constructor(framing = "escaped") {
+    this.framing = framing;
+  }
   nextMessageId = 1;
   assemblies = /* @__PURE__ */ new Map();
   encode(data2) {
-    if (data2.byteLength <= RTC_CHUNK_PAYLOAD_BYTES)
+    if (data2.byteLength <= RTC_CHUNK_PAYLOAD_BYTES && (this.framing === "legacy" || !isChunk(data2)))
       return [data2];
     if (data2.byteLength > RTC_CHUNK_MAX_MESSAGE_BYTES) {
       throw new Error("WebRTC transport message exceeds the reassembly limit.");
@@ -77761,6 +77664,11 @@ var RtcChunkCodec = class {
     const messageId = view.getUint32(4);
     const index = view.getUint16(8);
     const total = view.getUint16(10);
+    if (total === 1 && this.framing === "escaped" && messageId !== 0 && index === 0 && !this.assemblies.has(messageId)) {
+      const payload = frame.subarray(RTC_CHUNK_HEADER_BYTES);
+      if (payload.byteLength <= RTC_CHUNK_PAYLOAD_BYTES && isChunk(payload))
+        return payload;
+    }
     if (messageId === 0 || total < 2 || total > RTC_CHUNK_MAX_TOTAL || index >= total) {
       throw new Error("WebRTC transport chunk metadata is invalid.");
     }
@@ -77822,7 +77730,7 @@ function isChunk(frame) {
   return true;
 }
 
-// packages/webrtc/dist/rtc-data-channel.js
+// packages/p2p/dist/rtc-data-channel.js
 var DEFAULT_NEGOTIATE_TIMEOUT_MS = 8e3;
 var SELECTED_PATH_RETRY_COUNT = 5;
 var SELECTED_PATH_RETRY_DELAY_MS = 50;
@@ -77850,8 +77758,8 @@ var RtcDataChannelTransport = class {
   negotiateTimer;
   removeAbort;
   watchdogTimer;
-  outgoing = new RtcChunkCodec();
-  incoming = new RtcChunkCodec();
+  outgoing;
+  incoming;
   bytesSent = 0;
   bytesReceived = 0;
   selected;
@@ -77866,6 +77774,8 @@ var RtcDataChannelTransport = class {
   filteredCandidatePairTelemetry = emptyCandidateTelemetry();
   lastBufferedAmount = 0;
   constructor(options) {
+    this.outgoing = new RtcChunkCodec(options.framing);
+    this.incoming = new RtcChunkCodec(options.framing);
     this.role = options.role;
     this.onSignal = options.onSignal;
     this.negotiateTimeoutMs = options.negotiateTimeoutMs ?? DEFAULT_NEGOTIATE_TIMEOUT_MS;
@@ -77935,12 +77845,7 @@ var RtcDataChannelTransport = class {
     if (channel.readyState !== "open")
       throw new Error("WebRTC data channel is not open.");
     for (const frame of this.outgoing.encode(data2)) {
-      try {
-        channel.send(toArrayBuffer(frame));
-      } catch (error62) {
-        console.error("[rtc-send-error] bytes=" + frame.byteLength, error62 instanceof Error ? error62.message : error62);
-        throw error62;
-      }
+      channel.send(toArrayBuffer(frame));
     }
     this.bytesSent += data2.byteLength;
     this.armWatchdog(channel);
@@ -78029,6 +77934,8 @@ var RtcDataChannelTransport = class {
     this.openResolve = void 0;
     this.openReject = void 0;
     this.clearWatchdog();
+    this.incoming.reset();
+    this.remoteCandidates.length = 0;
     const channel = this.channel;
     this.channel = void 0;
     if (channel !== void 0) {
@@ -78046,6 +77953,7 @@ var RtcDataChannelTransport = class {
     this.pc.ondatachannel = null;
     this.pc.onconnectionstatechange = null;
     this.pc.oniceconnectionstatechange = null;
+    this.pc.onicegatheringstatechange = null;
     try {
       this.pc.close();
     } catch {
@@ -78187,16 +78095,7 @@ var RtcDataChannelTransport = class {
     channel.onclose = () => {
       if (this.closed)
         return;
-      const wasOpening = this.opening;
-      this.opening = false;
-      this.failOpen(new RtcConnectError("RTC_CLOSED", "WebRTC data channel closed."));
-      if (this.opened) {
-        this.opened = false;
-        for (const handler of this.closeHandlers)
-          handler();
-      } else if (wasOpening) {
-        void this.close();
-      }
+      void this.close();
     };
     channel.onerror = () => {
       const error62 = new RtcConnectError("RTC_FAILED", "WebRTC data channel reported an error.");
@@ -78586,9 +78485,9 @@ function requireSdp(description) {
   return description.sdp;
 }
 function toArrayBuffer(data2) {
-  if (data2.byteOffset === 0 && data2.byteLength === data2.buffer.byteLength)
+  if (data2.buffer instanceof ArrayBuffer && data2.byteOffset === 0 && data2.byteLength === data2.buffer.byteLength)
     return data2.buffer;
-  return data2.slice().buffer;
+  return Uint8Array.from(data2).buffer;
 }
 function asError(error62) {
   return error62 instanceof Error ? error62 : new RtcConnectError("RTC_FAILED", "WebRTC negotiation failed.");
@@ -78596,6 +78495,120 @@ function asError(error62) {
 function sleep2(ms) {
   return new Promise((resolve13) => setTimeout(resolve13, ms));
 }
+
+// packages/p2p/dist/direct-preferred-race.js
+var DirectPreferredRace = class {
+  signal;
+  windowMs;
+  result;
+  resolve;
+  reject;
+  settled = false;
+  windowExpired = false;
+  directFailed = false;
+  turnFailed = false;
+  standby;
+  windowTimer;
+  deadlineTimer;
+  deadlineAt;
+  started = /* @__PURE__ */ new Set();
+  abort = () => this.finish(void 0, new Error("RTC race aborted"));
+  constructor(signal, windowMs = 3e3, deadlineMs = 12e3, deferWindow = false) {
+    this.signal = signal;
+    this.windowMs = windowMs;
+    this.result = new Promise((resolve13, reject) => {
+      this.resolve = resolve13;
+      this.reject = reject;
+    });
+    this.deadlineAt = Date.now() + deadlineMs;
+    this.armDeadline(deadlineMs);
+    signal.addEventListener("abort", this.abort, { once: true });
+    if (signal.aborted)
+      this.abort();
+    else if (!deferWindow)
+      this.startWindow();
+  }
+  /** Preserve each configured RTC budget without allowing repeated events to prolong it. */
+  startAttempt(attempt, timeoutMs) {
+    if (this.settled || this.started.has(attempt))
+      return;
+    this.started.add(attempt);
+    if (attempt === "direct")
+      this.startWindow();
+    const deadline = Date.now() + timeoutMs;
+    if (deadline > this.deadlineAt) {
+      this.deadlineAt = deadline;
+      clearTimeout(this.deadlineTimer);
+      this.armDeadline(timeoutMs);
+    }
+  }
+  armDeadline(delayMs) {
+    this.deadlineTimer = setTimeout(() => {
+      this.windowExpired = true;
+      if (!this.chooseStandby())
+        this.finish(void 0, new Error("RTC race timed out"));
+    }, delayMs);
+  }
+  startWindow() {
+    if (this.settled || this.windowTimer !== void 0)
+      return;
+    this.windowTimer = setTimeout(() => {
+      this.windowExpired = true;
+      this.chooseStandby();
+    }, this.windowMs);
+  }
+  ready(attempt, value) {
+    if (this.settled || (attempt === "direct" ? this.directFailed : this.turnFailed))
+      return;
+    if (attempt === "direct")
+      this.finish({ attempt, value });
+    else {
+      this.standby = value;
+      this.chooseStandby();
+    }
+  }
+  failed(attempt) {
+    if (this.settled)
+      return;
+    if (attempt === "direct")
+      this.directFailed = true;
+    else {
+      this.turnFailed = true;
+      this.standby = void 0;
+    }
+    if (this.directFailed && this.turnFailed)
+      this.finish(void 0, new Error("Both RTC attempts failed"));
+    else
+      this.chooseStandby();
+  }
+  chooseStandby() {
+    if (this.standby === void 0 || !(this.windowExpired || this.directFailed))
+      return false;
+    this.finish({ attempt: "turn", value: this.standby });
+    return true;
+  }
+  finish(winner, error62) {
+    if (this.settled)
+      return;
+    this.settled = true;
+    clearTimeout(this.windowTimer);
+    clearTimeout(this.deadlineTimer);
+    this.signal.removeEventListener("abort", this.abort);
+    this.standby = void 0;
+    if (winner)
+      this.resolve(winner);
+    else
+      this.reject(error62 ?? new Error("RTC race failed"));
+  }
+};
+
+// packages/webrtc/dist/rtc.js
+var RTC_DATA_CHANNEL_LABEL2 = "dsh";
+var DshRtcDataChannelTransport = class extends RtcDataChannelTransport {
+  constructor(options) {
+    super({ ...options, channelLabel: options.channelLabel ?? RTC_DATA_CHANNEL_LABEL2, framing: "legacy" });
+  }
+};
 
 // packages/webrtc/dist/control-lease.js
 var ACK_WINDOW_MS = 3e4;
@@ -79239,7 +79252,7 @@ var AdaptiveTransport = class extends BaseTransport {
     const negotiatedMs = this.options.useServerNegotiateTimeout ? Math.min(2147483647, this.serverNegotiateTimeoutMs ?? this.options.negotiateTimeoutMs ?? 8e3) : negotiateTimeout(this.serverNegotiateTimeoutMs, this.options.negotiateTimeoutMs);
     const effectiveNegotiateTimeoutMs = iceServers.length === 0 ? Math.min(negotiatedMs ?? DEFAULT_EMPTY_ICE_NEGOTIATE_TIMEOUT_MS, DEFAULT_EMPTY_ICE_NEGOTIATE_TIMEOUT_MS) : negotiatedMs;
     this.options.onWebRtcStarted?.(effectiveNegotiateTimeoutMs ?? 8e3);
-    const rtc = new RtcDataChannelTransport({
+    const rtc = new DshRtcDataChannelTransport({
       role: "initiator",
       factory,
       iceServers,
@@ -81927,16 +81940,108 @@ var MAX_CACHED_RECORDS_PER_SESSION = 200;
 var MAX_ACP_CACHED_EVENTS_PER_SESSION = 1e4;
 var MAX_UNARY_PAGES_PER_SESSION = 8;
 var MAX_INVALIDATION_KEYS = 256;
+var MAX_CLONE_DEPTH = 64;
+var FALLBACK_SENTINEL = Symbol("cloneFallback");
 function isRecord5(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
-function cloneStructured(value) {
-  if (value === void 0 || value === null || typeof value !== "object") return value;
+function cloneStructuredFallback(value) {
   try {
     return structuredClone(value);
   } catch {
     return JSON.parse(JSON.stringify(value));
   }
+}
+function cloneFast(value, depth, ancestors) {
+  if (depth >= MAX_CLONE_DEPTH) return FALLBACK_SENTINEL;
+  if (ancestors !== void 0 && ancestors.has(value)) return FALLBACK_SENTINEL;
+  const proto = Object.getPrototypeOf(value);
+  if (Array.isArray(value)) {
+    if (proto !== Array.prototype) return FALLBACK_SENTINEL;
+    const len = value.length;
+    const out2 = new Array(len);
+    let nextAncestors2 = ancestors;
+    let added2 = false;
+    for (let i = 0; i < len; i += 1) {
+      const item = value[i];
+      if (item === void 0) {
+        if (i in value) out2[i] = void 0;
+        continue;
+      }
+      if (item === null || typeof item !== "object") {
+        if (typeof item === "function" || typeof item === "symbol") {
+          if (added2) nextAncestors2.delete(value);
+          return FALLBACK_SENTINEL;
+        }
+        out2[i] = item;
+        continue;
+      }
+      if (!added2) {
+        if (nextAncestors2 === void 0) nextAncestors2 = /* @__PURE__ */ new Set();
+        nextAncestors2.add(value);
+        added2 = true;
+      }
+      const clonedItem = cloneFast(item, depth + 1, nextAncestors2);
+      if (clonedItem === FALLBACK_SENTINEL) {
+        nextAncestors2.delete(value);
+        return FALLBACK_SENTINEL;
+      }
+      out2[i] = clonedItem;
+    }
+    if (added2) nextAncestors2.delete(value);
+    return out2;
+  }
+  if (proto !== Object.prototype && proto !== null) {
+    return FALLBACK_SENTINEL;
+  }
+  const record13 = value;
+  const keys = Object.keys(record13);
+  const out = proto === null ? /* @__PURE__ */ Object.create(null) : {};
+  let nextAncestors = ancestors;
+  let added = false;
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i];
+    const prop = record13[key];
+    let clonedProp;
+    if (prop === null || typeof prop !== "object") {
+      if (typeof prop === "function" || typeof prop === "symbol") {
+        if (added) nextAncestors.delete(value);
+        return FALLBACK_SENTINEL;
+      }
+      clonedProp = prop;
+    } else {
+      if (!added) {
+        if (nextAncestors === void 0) nextAncestors = /* @__PURE__ */ new Set();
+        nextAncestors.add(value);
+        added = true;
+      }
+      clonedProp = cloneFast(prop, depth + 1, nextAncestors);
+      if (clonedProp === FALLBACK_SENTINEL) {
+        nextAncestors.delete(value);
+        return FALLBACK_SENTINEL;
+      }
+    }
+    if (key === "__proto__") {
+      Object.defineProperty(out, key, {
+        value: clonedProp,
+        enumerable: true,
+        writable: true,
+        configurable: true
+      });
+    } else {
+      out[key] = clonedProp;
+    }
+  }
+  if (added) nextAncestors.delete(value);
+  return out;
+}
+function cloneStructured(value) {
+  if (value === void 0 || value === null || typeof value !== "object") return value;
+  const cloned = cloneFast(value, 0, void 0);
+  if (cloned === FALLBACK_SENTINEL) {
+    return cloneStructuredFallback(value);
+  }
+  return cloned;
 }
 function touchLru(map2, key, value, maxEntries) {
   map2.delete(key);
@@ -82040,11 +82145,13 @@ var RemoteSessionHistoryCache = class {
     const id7 = sessionId.length > 0 ? sessionId : isRecord5(frame.header) && typeof frame.header.id === "string" ? frame.header.id : "";
     if (id7.length === 0) return;
     const existing = this.sessions.get(id7) ?? { unary: /* @__PURE__ */ new Map() };
-    const cloned = cloneStructured(frame);
-    if (Array.isArray(cloned.records) && cloned.records.length > MAX_CACHED_RECORDS_PER_SESSION) {
-      cloned.records = cloned.records.slice(cloned.records.length - MAX_CACHED_RECORDS_PER_SESSION);
-      cloned.hasMore = true;
-    }
+    const rawRecords = frame.records;
+    const sourceFrame = Array.isArray(rawRecords) && rawRecords.length > MAX_CACHED_RECORDS_PER_SESSION ? {
+      ...frame,
+      records: rawRecords.slice(rawRecords.length - MAX_CACHED_RECORDS_PER_SESSION),
+      hasMore: true
+    } : frame;
+    const cloned = cloneStructured(sourceFrame);
     this.invalidateUnary(id7, existing);
     existing.client = client;
     existing.snapshot = cloned;
@@ -82054,9 +82161,17 @@ var RemoteSessionHistoryCache = class {
     const entry = this.sessions.get(sessionId);
     if (entry === void 0 || entry.client !== client || entry.snapshot === void 0 || !Array.isArray(entry.snapshot.records)) return;
     const bySeq = /* @__PURE__ */ new Map();
-    for (const item of [...backfilled, ...entry.snapshot.records]) {
+    for (let i = 0; i < backfilled.length; i += 1) {
+      const item = backfilled[i];
       if (isRecord5(item) && isRecord5(item.event) && typeof item.event.seq === "number") {
         bySeq.set(item.event.seq, cloneStructured(item));
+      }
+    }
+    const existingRecords = entry.snapshot.records;
+    for (let i = 0; i < existingRecords.length; i += 1) {
+      const item = existingRecords[i];
+      if (isRecord5(item) && isRecord5(item.event) && typeof item.event.seq === "number") {
+        bySeq.set(item.event.seq, item);
       }
     }
     const sortedEntries = [...bySeq.entries()].sort((a, b) => a[0] - b[0]);
@@ -82137,13 +82252,14 @@ var RemoteSessionHistoryCache = class {
   }
   setUnary(client, sessionId, key, value, readEpoch) {
     if (readEpoch !== void 0 && !this.isReadEpochValid(sessionId, readEpoch)) return;
+    const cloned = cloneStructured(value);
     const existing = this.sessions.get(sessionId);
     const entry = existing ?? { unary: /* @__PURE__ */ new Map() };
     if (entry.client !== void 0 && entry.client !== client) {
       entry.unary.clear();
     }
     entry.client = client;
-    touchLru(entry.unary, key, { client, value: cloneStructured(value) }, MAX_UNARY_PAGES_PER_SESSION);
+    touchLru(entry.unary, key, { client, value: cloned }, MAX_UNARY_PAGES_PER_SESSION);
     touchLru(this.sessions, sessionId, entry, MAX_CACHED_SESSIONS);
   }
   getFallbackUnary(sessionId, endpoint, key, payload) {
@@ -82315,6 +82431,7 @@ var CodexSessionHistoryCache = class _CodexSessionHistoryCache {
   }
   setPage(threadId, generation, page, value, knownUpdatedAt, readEpoch) {
     if (readEpoch !== void 0 && !this.isReadEpochValid(threadId, readEpoch)) return;
+    const cloned = cloneStructured(value);
     const existing = this.threads.get(threadId);
     const entry = existing ?? { stale: false, pages: /* @__PURE__ */ new Map() };
     if (entry.stale) {
@@ -82325,7 +82442,6 @@ var CodexSessionHistoryCache = class _CodexSessionHistoryCache {
     if (knownUpdatedAt !== void 0) {
       entry.updatedAt = knownUpdatedAt;
     }
-    const cloned = cloneStructured(value);
     const key = _CodexSessionHistoryCache.pageKey(generation, page);
     touchLru(entry.pages, key, cloned, MAX_UNARY_PAGES_PER_SESSION);
     if (page.beforeSeq === void 0 && page.throughSeq === void 0) {
@@ -82434,13 +82550,13 @@ var AcpSessionHistoryCache = class {
     return cloneStructured(entry.history);
   }
   set(sessionId, value) {
-    const cloned = cloneStructured(value);
-    let capTruncated = false;
-    if (cloned.events.length > MAX_ACP_CACHED_EVENTS_PER_SESSION) {
-      cloned.events = cloned.events.slice(cloned.events.length - MAX_ACP_CACHED_EVENTS_PER_SESSION);
-      cloned.truncated = true;
-      capTruncated = true;
-    }
+    const capTruncated = value.events.length > MAX_ACP_CACHED_EVENTS_PER_SESSION;
+    const source = capTruncated ? {
+      ...value,
+      events: value.events.slice(value.events.length - MAX_ACP_CACHED_EVENTS_PER_SESSION),
+      truncated: true
+    } : value;
+    const cloned = cloneStructured(source);
     const version3 = ++this.nextVersion;
     touchLru(this.sessions, sessionId, { history: cloned, version: version3, capTruncated }, MAX_CACHED_SESSIONS);
     return version3;
@@ -87908,6 +88024,16 @@ var LoopbackHost = class {
 };
 
 // packages/plugin/src/loopback-preview.ts
+var WS_KEY_REGEX = /^[+/0-9A-Za-z]{22}==$/;
+function isValidWebSocketUpgrade(req) {
+  if (req.method !== "GET") return false;
+  const upgrade = req.headers.upgrade;
+  if (typeof upgrade !== "string" || upgrade.trim().toLowerCase() !== "websocket") return false;
+  const connection = req.headers.connection;
+  if (typeof connection !== "string" || !connection.split(",").some((token) => token.trim().toLowerCase() === "upgrade")) return false;
+  const key = req.headers["sec-websocket-key"];
+  return typeof key === "string" && WS_KEY_REGEX.test(key);
+}
 var LoopbackPreview = class {
   constructor(client) {
     this.client = client;
@@ -87959,13 +88085,22 @@ var LoopbackPreview = class {
     server.requestTimeout = 3e4;
     server.headersTimeout = 15e3;
     server.maxHeadersCount = 64;
+    const rawSocketErrors = /* @__PURE__ */ new WeakMap();
     server.on("connection", (socket) => {
+      const onError = () => {
+        socket.destroy();
+      };
+      rawSocketErrors.set(socket, onError);
+      socket.on("error", onError);
       if (this.sockets.size >= 64 || this.lifetime.signal.aborted) {
         socket.destroy();
         return;
       }
       this.sockets.add(socket);
-      socket.on("close", () => this.sockets.delete(socket));
+      socket.on("close", () => {
+        this.sockets.delete(socket);
+        rawSocketErrors.delete(socket);
+      });
     });
     const selectedProtocols = /* @__PURE__ */ new WeakMap();
     const ws = new import_websocket_server.default({
@@ -87975,30 +88110,54 @@ var LoopbackPreview = class {
       handleProtocols: (_protocols, req) => selectedProtocols.get(req) || false
     });
     server.on("upgrade", (req, socket, head) => {
-      if (!accepted(req)) {
+      let onError = rawSocketErrors.get(socket);
+      if (onError === void 0) {
+        onError = () => {
+          socket.destroy();
+        };
+        rawSocketErrors.set(socket, onError);
+        socket.on("error", onError);
+      }
+      if (!accepted(req) || !isValidWebSocketUpgrade(req)) {
         socket.destroy();
         return;
       }
       const id7 = randomUUID5();
+      let attached = false;
+      let released = false;
+      const releaseIfUnattached = () => {
+        if (attached || released) return;
+        released = true;
+        void this.release(id7);
+      };
       const headers = this.headers(req, port);
       const protocols = (req.headers["sec-websocket-protocol"] ?? "").split(",").map((item) => item.trim()).filter(Boolean);
       void this.client.rpc("loopback.call", { op: "ws.open", id: id7, port, path: req.url ?? "/", headers, protocols }, this.lifetime.signal).then((result) => {
         if (socket.destroyed || this.lifetime.signal.aborted) {
           socket.destroy();
-          void this.release(id7);
+          releaseIfUnattached();
           return;
         }
         selectedProtocols.set(req, result.protocol);
-        ws.handleUpgrade(req, socket, head, (local) => this.websocket(id7, local));
+        socket.once("close", releaseIfUnattached);
+        ws.handleUpgrade(req, socket, head, (local) => {
+          attached = true;
+          socket.off("close", releaseIfUnattached);
+          socket.off("error", onError);
+          rawSocketErrors.delete(socket);
+          this.websocket(id7, local);
+        });
+        if (!attached && socket.destroyed) releaseIfUnattached();
       }).catch(() => {
         socket.destroy();
-        void this.release(id7);
+        releaseIfUnattached();
       });
     });
     await new Promise((resolve13, reject) => {
       server.once("error", reject);
       server.listen(0, "127.0.0.1", () => {
         server.off("error", reject);
+        server.on("error", () => void 0);
         resolve13();
       });
     });
@@ -94993,78 +95152,90 @@ function isElectronRuntime2() {
 function buildNativeRtcFactory(RTCPeerConnection3) {
   return {
     create(configuration) {
-      const raw = new RTCPeerConnection3({ iceServers: configuration.iceServers, iceTransportPolicy: configuration.iceTransportPolicy });
+      let raw = new RTCPeerConnection3({ iceServers: configuration.iceServers, iceTransportPolicy: configuration.iceTransportPolicy });
+      const active2 = () => {
+        if (!raw) throw new Error("Native PeerConnection is closed");
+        return raw;
+      };
       return {
         get connectionState() {
-          return raw.connectionState;
+          return raw?.connectionState ?? "closed";
         },
         get iceConnectionState() {
-          return raw.iceConnectionState;
+          return raw?.iceConnectionState ?? "closed";
         },
         get iceGatheringState() {
-          return raw.iceGatheringState;
+          return raw?.iceGatheringState ?? "complete";
         },
         get signalingState() {
-          return raw.signalingState;
+          return raw?.signalingState ?? "closed";
         },
         get localDescription() {
-          return raw.localDescription;
+          return raw?.localDescription;
         },
         set onconnectionstatechange(value) {
-          raw.onconnectionstatechange = value;
+          if (raw) raw.onconnectionstatechange = value;
         },
         get onconnectionstatechange() {
-          return raw.onconnectionstatechange;
+          return raw?.onconnectionstatechange ?? null;
         },
         set oniceconnectionstatechange(value) {
-          raw.oniceconnectionstatechange = value;
+          if (raw) raw.oniceconnectionstatechange = value;
         },
         get oniceconnectionstatechange() {
-          return raw.oniceconnectionstatechange;
+          return raw?.oniceconnectionstatechange ?? null;
         },
         set onicegatheringstatechange(value) {
-          raw.onicegatheringstatechange = value;
+          if (raw) raw.onicegatheringstatechange = value;
         },
         get onicegatheringstatechange() {
-          return raw.onicegatheringstatechange;
+          return raw?.onicegatheringstatechange ?? null;
         },
         set onicecandidate(value) {
-          raw.onicecandidate = value === null ? null : (event2) => value({
+          if (raw) raw.onicecandidate = value === null ? null : (event2) => value({
             candidate: event2.candidate === null ? null : normalizeNativeCandidate(event2.candidate)
           });
         },
         get onicecandidate() {
-          return raw.onicecandidate;
+          return raw?.onicecandidate ?? null;
         },
         set ondatachannel(value) {
-          raw.ondatachannel = value === null ? null : (event2) => value({ channel: adaptNativeDataChannel(event2.channel) });
+          if (raw) raw.ondatachannel = value === null ? null : (event2) => value({ channel: adaptNativeDataChannel(event2.channel) });
         },
         get ondatachannel() {
-          return raw.ondatachannel;
+          return raw?.ondatachannel ?? null;
         },
         createDataChannel(label, options) {
-          return adaptNativeDataChannel(raw.createDataChannel(label, options));
+          return adaptNativeDataChannel(active2().createDataChannel(label, options));
         },
         createOffer() {
-          return raw.createOffer();
+          return active2().createOffer();
         },
         createAnswer() {
-          return raw.createAnswer();
+          return active2().createAnswer();
         },
         setLocalDescription(description) {
-          return raw.setLocalDescription(description);
+          return active2().setLocalDescription(description);
         },
         setRemoteDescription(description) {
-          return raw.setRemoteDescription(description);
+          return active2().setRemoteDescription(description);
         },
         addIceCandidate(candidate) {
-          return raw.addIceCandidate(candidate);
+          return active2().addIceCandidate(candidate);
         },
         getStats() {
-          return raw.getStats();
+          return active2().getStats();
         },
         close() {
-          raw.close();
+          const peer = raw;
+          if (!peer) return;
+          raw = void 0;
+          peer.onconnectionstatechange = null;
+          peer.oniceconnectionstatechange = null;
+          peer.onicegatheringstatechange = null;
+          peer.onicecandidate = null;
+          peer.ondatachannel = null;
+          peer.close();
         }
       };
     }
@@ -95700,6 +95871,8 @@ function wrapLocalCandidateFilterFactory(factory, options = {}) {
           return raw.getStats();
         },
         close() {
+          onIceCandidate = null;
+          raw.onicecandidate = null;
           raw.close();
         }
       };
@@ -95959,7 +96132,7 @@ var savedPairingSchema = external_exports.object({
 import { createHash as createHash5 } from "node:crypto";
 import { chmod, lstat as lstat4, mkdir as mkdir3, readFile as readFile4, readdir as readdir2, rename as rename2, rm as rm3, stat as stat2, unlink, writeFile as writeFile2 } from "node:fs/promises";
 import { homedir as homedir2 } from "node:os";
-import { basename as basename4, dirname as dirname5, join as join6 } from "node:path";
+import { basename as basename4, dirname as dirname5, isAbsolute as isAbsolute3, join as join6, resolve as resolveStoragePath } from "node:path";
 var identitySchema = external_exports.object({
   schemaVersion: external_exports.literal(1),
   deviceId: external_exports.string().uuid(),
@@ -96000,6 +96173,15 @@ var IdentityInvalidError = class extends SafeCodedError {
     super(code, message);
   }
 };
+function harnessHome(options) {
+  const env = options.env ?? process.env;
+  return env.DSH_HOME || join6(options.homeDirectory ?? homedir2(), ".dsh");
+}
+function remoteStorageHome(options) {
+  const configured = (options.env ?? process.env).DSH_REMOTE_STORAGE_HOME;
+  if (!configured) return harnessHome(options);
+  return isAbsolute3(configured) ? resolveStoragePath(configured) : configured;
+}
 var IdentityStore = class {
   storageDirectory;
   get directory() {
@@ -96011,9 +96193,7 @@ var IdentityStore = class {
   defaultOptions;
   role;
   constructor(options = {}) {
-    const env = options.env ?? process.env;
-    const dshHome = env.DSH_HOME || join6(options.homeDirectory ?? homedir2(), ".dsh");
-    this.storageDirectory = options.directory ?? join6(dshHome, "ds-harness-remote");
+    this.storageDirectory = options.directory ?? join6(remoteStorageHome(options), "ds-harness-remote");
     this.defaultOptions = options.directory === void 0 ? options : void 0;
     this.role = options.role;
   }
@@ -96212,8 +96392,10 @@ async function prepareDefaultIdentityDirectory(options = {}) {
   return withDefaultStorageTransaction(options, prepareDefaultIdentityDirectoryLocked);
 }
 async function withDefaultStorageTransaction(options, operation) {
-  const env = options.env ?? process.env;
-  const home = env.DSH_HOME || join6(options.homeDirectory ?? homedir2(), ".dsh");
+  const home = remoteStorageHome(options);
+  if ((options.env ?? process.env).DSH_REMOTE_STORAGE_HOME) {
+    await validateRemoteStorageHome(home, harnessHome(options));
+  }
   const source = join6(home, "remote");
   const target3 = join6(home, "ds-harness-remote");
   await mkdir3(home, { recursive: true, mode: 448 });
@@ -96224,6 +96406,29 @@ async function withDefaultStorageTransaction(options, operation) {
     home,
     () => operation({ source, target: target3, lockDirectory })
   ));
+}
+async function validateRemoteStorageHome(home, originalHome) {
+  if (!isAbsolute3(home) || home.includes("\0")) {
+    throw new IdentityInvalidError(REMOTE_STORAGE_HOME_INVALID_MESSAGE, "STORAGE_CONFLICT");
+  }
+  const directory = await lstat4(home, { bigint: true }).catch(() => void 0);
+  const uid = process.getuid?.();
+  if (!directory?.isDirectory() || uid !== void 0 && (directory.uid !== BigInt(uid) || (directory.mode & 0o777n) !== 0o700n)) {
+    throw new IdentityInvalidError(REMOTE_STORAGE_HOME_INVALID_MESSAGE, "STORAGE_CONFLICT");
+  }
+  const original = await stat2(resolveStoragePath(originalHome), { bigint: true }).catch((error62) => {
+    if (isNodeError(error62) && error62.code === "ENOENT") return void 0;
+    throw error62;
+  });
+  if (original?.dev === directory.dev && original.ino === directory.ino) return;
+  const legacy = join6(originalHome, "remote");
+  const [current, old] = await Promise.all([
+    storageDirectoryStat(join6(originalHome, "ds-harness-remote")),
+    storageDirectoryStat(legacy)
+  ]);
+  if (current !== void 0 || old !== void 0 && !await isUnownedStorageRoot(legacy)) {
+    throw new IdentityInvalidError(REMOTE_STORAGE_HOME_MOVE_MESSAGE, "STORAGE_CONFLICT");
+  }
 }
 async function prepareDefaultIdentityDirectoryLocked({ source, target: target3, lockDirectory }) {
   const old = await storageDirectoryStat(source);
@@ -105380,7 +105585,7 @@ function canSignalChild(child) {
   if (child instanceof ChildProcess && (typeof child.pid !== "number" || child.pid <= 0)) {
     return false;
   }
-  return child.exitCode == null && child.signalCode == null && !child.killed;
+  return child.exitCode == null && child.signalCode == null;
 }
 function isWindowsExecutablePath(filePath) {
   const ext = win322.extname(filePath.trim()).toLowerCase();
@@ -105955,10 +106160,8 @@ import { randomUUID as randomUUID15 } from "node:crypto";
 
 // packages/plugin/src/attention-tracker.ts
 import { randomBytes as randomBytes12 } from "node:crypto";
-var DEFAULT_ATTENTION_TOKEN_TTL_MS = 15 * 6e4;
-var MAX_ATTENTION_TOKENS = 128;
-var DEFAULT_DIGEST_DEBOUNCE_MS = 1500;
-var NORMAL_TURN_COMPLETED_MIN_MS = 15e3;
+
+// packages/plugin/src/attention-tracker/helpers.ts
 var DEFAULT_OBSERVER_BACKOFF_MS = [2e3, 5e3, 1e4, 3e4, 6e4];
 var TERMINAL_OBSERVER_ERROR_CODES = /* @__PURE__ */ new Set([
   "gateway/interactions-forbidden",
@@ -105967,6 +106170,815 @@ var TERMINAL_OBSERVER_ERROR_CODES = /* @__PURE__ */ new Set([
 ]);
 var MAX_SESSION_METADATA_ENTRIES = 512;
 var MAX_TRACKED_TITLES = 2048;
+var BOT_INBOX_APPROVAL_KINDS = /* @__PURE__ */ new Set(["secret", "connector", "mail", "computer", "handoff", "learning"]);
+var BOT_INBOX_QUESTION_KINDS = /* @__PURE__ */ new Set(["view", "goal", "blocked", "model", "paused", "room-paused"]);
+function setBoundedLru(map2, key, value, maxEntries) {
+  map2.delete(key);
+  map2.set(key, value);
+  while (map2.size > maxEntries) {
+    const oldest = map2.keys().next().value;
+    if (oldest === void 0) break;
+    map2.delete(oldest);
+  }
+}
+function addBoundedLru(set3, value, maxEntries) {
+  if (set3.has(value)) {
+    set3.delete(value);
+    set3.add(value);
+    return false;
+  }
+  set3.add(value);
+  while (set3.size > maxEntries) {
+    const oldest = set3.values().next().value;
+    if (oldest === void 0) break;
+    set3.delete(oldest);
+  }
+  return true;
+}
+var CancellableBackoff = class {
+  timer;
+  wake;
+  wait(delayMs, isClosed) {
+    if (isClosed()) return Promise.resolve();
+    return new Promise((resolve13) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        if (this.timer !== void 0) {
+          clearTimeout(this.timer);
+          this.timer = void 0;
+        }
+        if (this.wake === done) {
+          this.wake = void 0;
+        }
+        resolve13();
+      };
+      this.wake = done;
+      this.timer = setTimeout(done, Math.max(0, delayMs));
+      this.timer.unref?.();
+    });
+  }
+  cancel() {
+    if (this.timer !== void 0) {
+      clearTimeout(this.timer);
+      this.timer = void 0;
+    }
+    const wake = this.wake;
+    this.wake = void 0;
+    wake?.();
+  }
+};
+function sessionItemId(backend, sessionId, acpAdapter) {
+  return acpAdapter === void 0 ? truncateId(`${backend}:session:${sessionId}`, 256) : truncateId(`${backend}:${acpAdapter}:session:${sessionId}`, 256);
+}
+function codexApprovalItemId(requestHandle) {
+  return truncateId(`codex:approval:${requestHandle}`, 256);
+}
+function acpApprovalItemId(backend, requestHandle) {
+  return truncateId(`acp:${backend}:approval:${requestHandle}`, 256);
+}
+function harnessApprovalItemId(eventId) {
+  return truncateId(`harness:approval:${eventId}`, 256);
+}
+function harnessQuestionItemId(eventId) {
+  return truncateId(`harness:question:${eventId}`, 256);
+}
+function harnessProjectedQuestionItemId(sessionId, callId) {
+  return truncateId(`harness:question:${sessionId}:${callId}`, 256);
+}
+function botApprovalItemId(approvalId) {
+  return truncateId(`ds-bot:approval:${approvalId}`, 256);
+}
+function botQuestionItemId(sessionId, questionId) {
+  return truncateId(`ds-bot:question:${sessionId}:${questionId}`, 256);
+}
+function botInboxItemId(kind, itemId) {
+  return truncateId(`ds-bot:inbox:${kind}:${itemId}`, 256);
+}
+function truncateText(value, maxChars) {
+  const normalized = value.replace(/\s+/g, " ").trim();
+  return normalized.length <= maxChars ? normalized : normalized.slice(0, maxChars);
+}
+function truncateId(value, maxChars) {
+  return value.length <= maxChars ? value : value.slice(0, maxChars);
+}
+function itemsEquivalent(left, right) {
+  return left.id === right.id && left.backend === right.backend && left.acpAdapter === right.acpAdapter && left.mode === right.mode && left.workspaceId === right.workspaceId && left.workspaceLabel === right.workspaceLabel && left.sessionId === right.sessionId && left.sessionTitle === right.sessionTitle && left.status === right.status && left.summary === right.summary && left.detachedExpiresAt === right.detachedExpiresAt;
+}
+function isBotWorkActive(value) {
+  if (value === true) return true;
+  if (typeof value === "number") return value > 0;
+  if (typeof value === "string") return value.trim().length > 0 && value !== "idle";
+  if (Array.isArray(value)) return value.length > 0;
+  if (isRecord15(value)) {
+    if (value.active === false || value.running === false || value.status === "idle") return false;
+    return Object.keys(value).length > 0;
+  }
+  return false;
+}
+function extractHarnessQuestionSummary(request2) {
+  if (Array.isArray(request2.questions)) {
+    for (const entry of request2.questions) {
+      const text = extractQuestionEntryText(entry);
+      if (text !== void 0) return text;
+    }
+  }
+  return firstNonEmptyString(request2.question, request2.prompt, request2.title);
+}
+function extractQuestionEntryText(entry) {
+  if (isRecord15(entry)) {
+    return firstNonEmptyString(entry.question, entry.header, entry.prompt, entry.title);
+  }
+  if (typeof entry === "string" && entry.trim().length > 0) {
+    return entry.trim();
+  }
+  return void 0;
+}
+function firstNonEmptyString(...values) {
+  for (const value of values) {
+    if (typeof value === "string" && value.trim().length > 0) return value.trim();
+  }
+  return void 0;
+}
+function sameStringSet(left, right) {
+  if (left.size !== right.size) return false;
+  for (const item of left) {
+    if (!right.has(item)) return false;
+  }
+  return true;
+}
+function controlStateSignature(value) {
+  if (value === void 0) return "u";
+  if (value === null) return "n";
+  if (typeof value === "string") return `s:${value}`;
+  if (typeof value === "number" || typeof value === "boolean") return `p:${String(value)}`;
+  try {
+    const serialized = JSON.stringify(value);
+    if (typeof serialized === "string") {
+      return serialized.length <= 256 ? `j:${serialized}` : `h:${serialized.length}:${serialized.slice(0, 128)}`;
+    }
+  } catch {
+  }
+  return "o";
+}
+function isRecord15(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function unwrapDsBotEnvelope(value) {
+  if (!isRecord15(value)) return void 0;
+  if (typeof value.ok === "boolean") return value;
+  return { ok: true, value };
+}
+
+// packages/plugin/src/attention-tracker/ds-bot-feed-observer.ts
+var DsBotFeedObserver = class {
+  constructor(host) {
+    this.host = host;
+  }
+  started = false;
+  controller;
+  iterator;
+  task;
+  backoff = new CancellableBackoff();
+  stateSyncTimer;
+  stateSyncInFlight = false;
+  stateSyncPendingFull = false;
+  stateSyncPendingLive = false;
+  stateRevision;
+  stateLiveKey;
+  isStarted() {
+    return this.started;
+  }
+  start(observerGateway) {
+    if (this.host.isClosed() || this.started) return;
+    this.started = true;
+    this.host.onTaskStarted();
+    this.task = this.runDsBotObserver(observerGateway).finally(() => {
+      if (this.task !== void 0) this.task = void 0;
+      this.host.onTaskFinished(observerGateway);
+    });
+  }
+  cancelTimersAndWakes() {
+    this.backoff.cancel();
+    if (this.stateSyncTimer !== void 0) {
+      clearTimeout(this.stateSyncTimer);
+      this.stateSyncTimer = void 0;
+    }
+  }
+  detachLifecycle() {
+    const lifecycle = {
+      controller: this.controller,
+      iterator: this.iterator,
+      task: this.task
+    };
+    this.controller = void 0;
+    this.iterator = void 0;
+    this.task = void 0;
+    return lifecycle;
+  }
+  clearState() {
+    this.stateRevision = void 0;
+    this.stateLiveKey = void 0;
+    this.stateSyncInFlight = false;
+    this.stateSyncPendingFull = false;
+    this.stateSyncPendingLive = false;
+  }
+  async runDsBotObserver(gateway) {
+    let attempt = 0;
+    while (!this.host.isClosed()) {
+      const outcome = await this.runDsBotObserverAttempt(gateway, attempt);
+      attempt = outcome.attempt;
+      if (this.host.isClosed() || outcome.terminal) break;
+      const delayMs = this.host.observerBackoffMs[Math.min(attempt, this.host.observerBackoffMs.length - 1)] ?? 6e4;
+      attempt += 1;
+      await this.backoff.wait(delayMs, this.host.isClosed);
+    }
+  }
+  async runDsBotObserverAttempt(gateway, initialAttempt) {
+    const controller = new AbortController();
+    this.controller = controller;
+    let iterator;
+    let attempt = initialAttempt;
+    let terminal = false;
+    try {
+      const helloReady = await this.probeDsBotHello(gateway, controller, attempt);
+      if (!helloReady || this.host.isClosed() || controller.signal.aborted) {
+        return { terminal: !helloReady, attempt };
+      }
+      const stream = await gateway.open("dsBot/feed", { args: {} }, controller.signal);
+      if (this.host.isClosed() || controller.signal.aborted) {
+        return { terminal: false, attempt };
+      }
+      iterator = stream[Symbol.asyncIterator]();
+      this.iterator = iterator;
+      this.scheduleBotStateSync(gateway, true);
+      attempt = await this.consumeDsBotFeedStream(gateway, controller, iterator, attempt);
+    } catch (error62) {
+      if (!this.host.isClosed() && !controller.signal.aborted) {
+        const failure4 = gateway.failure(error62);
+        this.host.logger?.debug("ds-bot attention feed observer degraded", {
+          code: failure4.code,
+          attempt
+        });
+        terminal = this.isTerminalDsBotError(failure4.code, attempt);
+      }
+    } finally {
+      if (this.iterator === iterator) this.iterator = void 0;
+      if (this.controller === controller) this.controller = void 0;
+      controller.abort();
+      await iterator?.return?.().catch(() => void 0);
+    }
+    return { terminal, attempt };
+  }
+  async probeDsBotHello(gateway, controller, attempt) {
+    const helloRpc = await gateway.dispatch("dsBot/call", {
+      args: { endpoint: "hello", payload: { api: [1] } }
+    }, controller.signal);
+    if (this.host.isClosed() || controller.signal.aborted) return true;
+    if (!isRecord15(helloRpc) || helloRpc.ok !== true) {
+      const code = extractRpcErrorCode(helloRpc);
+      if (code === void 0 || this.isTerminalDsBotError(code, attempt)) {
+        return false;
+      }
+      throw Object.assign(new Error("dsBot/call hello failed"), { code });
+    }
+    const helloEnvelope = unwrapDsBotEnvelope(helloRpc.value);
+    return isRecord15(helloEnvelope) && helloEnvelope.ok === true && isRecord15(helloEnvelope.value);
+  }
+  async consumeDsBotFeedStream(gateway, controller, iterator, initialAttempt) {
+    let attempt = initialAttempt;
+    while (!this.host.isClosed() && !controller.signal.aborted) {
+      const next = await iterator.next();
+      if (next.done || this.host.isClosed() || controller.signal.aborted) break;
+      attempt = 0;
+      this.handleDsBotFeedFrame(gateway, next.value);
+    }
+    return attempt;
+  }
+  isTerminalDsBotError(code, attempt) {
+    if (code === "gateway/invocation-unavailable" || code === "gateway/service-unavailable") {
+      return attempt >= this.host.observerBackoffMs.length;
+    }
+    return TERMINAL_OBSERVER_ERROR_CODES.has(code);
+  }
+  handleDsBotFeedFrame(gateway, frame) {
+    if (!isRecord15(frame) || typeof frame.event !== "string") return;
+    const { event: event2, data: data2 } = frame;
+    if (event2 === "hello" || event2 === "state" || event2 === "revision") {
+      this.scheduleBotStateSync(gateway, true);
+      return;
+    }
+    if (event2 === "live") {
+      this.scheduleBotStateSync(gateway, false);
+      return;
+    }
+    if (event2 === "notice" && isRecord15(data2)) {
+      this.host.observeBotResponse(
+        "api/bot",
+        { endpoint: "notices", payload: {} },
+        { status: 200, json: { ok: true, value: { notices: [data2] } } }
+      );
+    }
+  }
+  scheduleBotStateSync(gateway, forceFull) {
+    if (this.host.isClosed()) return;
+    if (forceFull) this.stateSyncPendingFull = true;
+    else this.stateSyncPendingLive = true;
+    if (this.stateSyncTimer !== void 0) return;
+    this.stateSyncTimer = setTimeout(() => {
+      this.stateSyncTimer = void 0;
+      void this.syncBotStateFromRpc(gateway);
+    }, 150);
+    this.stateSyncTimer.unref?.();
+  }
+  buildBotStateSyncPayload() {
+    const wantFull = this.stateSyncPendingFull || this.stateRevision === void 0 || this.stateLiveKey === void 0;
+    this.stateSyncPendingFull = false;
+    this.stateSyncPendingLive = false;
+    return wantFull ? { avatars: "ref" } : { since: this.stateRevision, live: this.stateLiveKey, avatars: "ref" };
+  }
+  applyBotStateRpcResult(payload, rpcResult) {
+    if (this.host.isClosed() || !isRecord15(rpcResult) || rpcResult.ok !== true) return;
+    const envelope = unwrapDsBotEnvelope(rpcResult.value);
+    if (!isRecord15(envelope) || envelope.ok !== true || !isRecord15(envelope.value)) return;
+    if (typeof envelope.value.revision === "number") this.stateRevision = envelope.value.revision;
+    if (typeof envelope.value.liveKey === "string") this.stateLiveKey = envelope.value.liveKey;
+    this.host.observeBotResponse(
+      "api/bot",
+      { endpoint: "state", payload },
+      { status: 200, json: envelope }
+    );
+  }
+  async syncBotStateFromRpc(gateway) {
+    if (this.host.isClosed() || this.stateSyncInFlight) return;
+    this.stateSyncInFlight = true;
+    const payload = this.buildBotStateSyncPayload();
+    try {
+      const rpcResult = await gateway.dispatch("dsBot/call", {
+        args: { endpoint: "state", payload }
+      }, this.controller?.signal ?? AbortSignal.timeout(15e3));
+      this.applyBotStateRpcResult(payload, rpcResult);
+    } catch {
+    } finally {
+      this.stateSyncInFlight = false;
+      if (!this.host.isClosed() && (this.stateSyncPendingFull || this.stateSyncPendingLive)) {
+        this.scheduleBotStateSync(gateway, this.stateSyncPendingFull);
+      }
+    }
+  }
+};
+function extractRpcErrorCode(rpcResult) {
+  if (!isRecord15(rpcResult) || !isRecord15(rpcResult.error)) return void 0;
+  return typeof rpcResult.error.code === "string" ? rpcResult.error.code : void 0;
+}
+
+// packages/plugin/src/attention-tracker/ds-bot-reconciler.ts
+var SECRET_OR_MAIL_ENDPOINTS = /* @__PURE__ */ new Set([
+  "secret-set",
+  "secret-allow",
+  "secret-cancel",
+  "mail-send-answer"
+]);
+var FAILED_NOTICE_KINDS = /* @__PURE__ */ new Set(["blocked", "error", "failed", "turn_failed"]);
+var COMPLETED_NOTICE_KINDS = /* @__PURE__ */ new Set(["done", "completed", "turn_completed"]);
+var DsBotReconciler = class {
+  constructor(host) {
+    this.host = host;
+  }
+  botNamesById = /* @__PURE__ */ new Map();
+  roomNamesById = /* @__PURE__ */ new Map();
+  titleBySessionId = /* @__PURE__ */ new Map();
+  taskOwnerBySessionId = /* @__PURE__ */ new Map();
+  botWorkspaceId;
+  /** Observe live DS-Bot PluginRouteBridge / RPC responses without idle polling. */
+  observeBotResponse(route, body, result) {
+    if (this.host.isClosed() || route !== "api/bot" || result.status !== 200) return;
+    if (!isRecord15(result.json) || result.json.ok !== true) return;
+    const payload = isRecord15(body.payload) ? body.payload : void 0;
+    this.dispatchBotEndpoint(body.endpoint, payload, result.json.value);
+  }
+  /** True when the given session belongs to a DS-Bot bot/room/task. */
+  isBotOwnedSession(sessionId) {
+    if (sessionId.length === 0) return false;
+    if (this.taskOwnerBySessionId.has(sessionId)) return true;
+    for (const entry of this.botNamesById.values()) {
+      if (entry.sessionId === sessionId) return true;
+    }
+    for (const entry of this.roomNamesById.values()) {
+      if (entry.sessionId === sessionId) return true;
+    }
+    return false;
+  }
+  clear() {
+    this.botNamesById.clear();
+    this.roomNamesById.clear();
+    this.titleBySessionId.clear();
+    this.taskOwnerBySessionId.clear();
+    this.botWorkspaceId = void 0;
+  }
+  dispatchBotEndpoint(endpoint, payload, value) {
+    if (endpoint === "approval-answer") {
+      this.resolveApprovalAnswer(payload);
+      return;
+    }
+    if (endpoint === "answer-question" || endpoint === "dismiss-question") {
+      this.resolveQuestionAnswer(payload);
+      return;
+    }
+    if (endpoint === "view-reply" || endpoint === "dismiss-view") {
+      this.resolveViewAnswer(payload);
+      return;
+    }
+    if (endpoint === "computer-app-answer") {
+      this.resolveComputerAppAnswer(payload);
+      return;
+    }
+    if (endpoint === "learning-answer") {
+      this.resolveLearningAnswer(payload);
+      return;
+    }
+    if (SECRET_OR_MAIL_ENDPOINTS.has(endpoint)) {
+      this.resolveSecretOrMailAnswer(endpoint, payload);
+      return;
+    }
+    if (endpoint === "state" && isRecord15(value)) {
+      this.observeBotState(value);
+      return;
+    }
+    if (endpoint === "notices") {
+      this.observeBotNotices(value);
+    }
+  }
+  resolveSessionIdFromPayload(payload) {
+    if (payload === void 0) return void 0;
+    if (typeof payload.sessionId === "string") return payload.sessionId;
+    if (typeof payload.botId === "string") return this.botNamesById.get(payload.botId)?.sessionId;
+    return void 0;
+  }
+  resolveInboxBySession(prefix, sessionId) {
+    for (const item of [...this.host.getItems().values()]) {
+      if (item.id.startsWith(prefix) && item.sessionId === sessionId) {
+        this.host.onInteractionResolved(item.id);
+      }
+    }
+  }
+  resolveApprovalAnswer(payload) {
+    const approvalId = payload !== void 0 && typeof payload.id === "string" ? payload.id : void 0;
+    if (approvalId !== void 0) this.host.onInteractionResolved(botApprovalItemId(approvalId));
+  }
+  resolveQuestionAnswer(payload) {
+    const sessionId = this.resolveSessionIdFromPayload(payload);
+    const questionId = payload !== void 0 && typeof payload.questionId === "string" ? payload.questionId : void 0;
+    if (sessionId !== void 0 && questionId !== void 0) {
+      this.host.onInteractionResolved(botQuestionItemId(sessionId, questionId));
+      return;
+    }
+    if (sessionId !== void 0) {
+      const prefix = `ds-bot:question:${sessionId}:`;
+      for (const id7 of [...this.host.getItems().keys()]) {
+        if (id7.startsWith(prefix)) this.host.onInteractionResolved(id7);
+      }
+    }
+  }
+  resolveViewAnswer(payload) {
+    const viewId = payload !== void 0 && typeof payload.viewId === "string" ? payload.viewId : void 0;
+    const sessionId = payload !== void 0 && typeof payload.sessionId === "string" ? payload.sessionId : void 0;
+    if (viewId !== void 0) {
+      this.host.onInteractionResolved(botInboxItemId("view", viewId));
+    } else if (sessionId !== void 0) {
+      this.resolveInboxBySession("ds-bot:inbox:view:", sessionId);
+    }
+  }
+  resolveComputerAppAnswer(payload) {
+    const askId = payload !== void 0 ? firstNonEmptyString(payload.askId, payload.id) : void 0;
+    if (askId !== void 0) {
+      this.host.onInteractionResolved(botInboxItemId("computer", askId));
+    }
+  }
+  resolveLearningAnswer(payload) {
+    const proposalId = payload !== void 0 ? firstNonEmptyString(payload.id) : void 0;
+    const sessionId = this.resolveSessionIdFromPayload(payload);
+    if (proposalId !== void 0) {
+      this.host.onInteractionResolved(botInboxItemId("learning", proposalId));
+    } else if (sessionId !== void 0) {
+      this.resolveInboxBySession("ds-bot:inbox:learning:", sessionId);
+    }
+  }
+  resolveSecretOrMailAnswer(endpoint, payload) {
+    const kind = endpoint === "mail-send-answer" ? "mail" : "secret";
+    const requestId2 = payload !== void 0 ? firstNonEmptyString(payload.id, payload.requestId) : void 0;
+    const sessionId = this.resolveSessionIdFromPayload(payload);
+    if (requestId2 !== void 0) {
+      this.host.onInteractionResolved(botInboxItemId(kind, requestId2));
+    } else if (sessionId !== void 0) {
+      this.resolveInboxBySession(`ds-bot:inbox:${kind}:`, sessionId);
+    }
+  }
+  observeBotState(state2) {
+    if (typeof state2.workspaceId === "string" && state2.workspaceId.length > 0) {
+      this.botWorkspaceId = state2.workspaceId;
+    }
+    const workspaceId = this.botWorkspaceId;
+    this.reconcileBotCatalog(state2, workspaceId);
+    const work = isRecord15(state2.work) ? state2.work : void 0;
+    const rawApprovals = Array.isArray(work?.approvals) ? work.approvals : Array.isArray(state2.approvals) ? state2.approvals : void 0;
+    if (rawApprovals !== void 0) {
+      this.reconcileBotApprovals(rawApprovals, workspaceId);
+    }
+    if (isRecord15(state2.questions)) {
+      this.reconcileBotQuestions(state2.questions, workspaceId);
+    }
+    if (isRecord15(state2.inbox) && Array.isArray(state2.inbox.items)) {
+      this.reconcileBotInbox(state2.inbox.items, workspaceId);
+    }
+    if (work !== void 0 && (isRecord15(work.bots) || isRecord15(work.rooms))) {
+      this.reconcileBotActiveWork(work, workspaceId);
+    }
+    this.pruneSuppressedHarnessItems();
+  }
+  resolveBotTarget(entry, fallbackIds, fallbackTitle) {
+    const room = typeof entry.roomId === "string" ? this.roomNamesById.get(entry.roomId) : void 0;
+    const taskOwner = typeof entry.sessionId === "string" ? this.taskOwnerBySessionId.get(entry.sessionId) : void 0;
+    const bot = typeof entry.botId === "string" ? this.botNamesById.get(entry.botId) : void 0;
+    const lastFallback = fallbackIds[fallbackIds.length - 1];
+    const sessionId = room?.sessionId ?? taskOwner?.sessionId ?? bot?.sessionId ?? firstNonEmptyString(...fallbackIds) ?? (typeof lastFallback === "string" ? lastFallback : "");
+    const sessionTitle = room?.name ?? taskOwner?.name ?? bot?.name ?? fallbackTitle ?? this.titleBySessionId.get(sessionId) ?? "DS-Bot";
+    return { sessionId, sessionTitle };
+  }
+  resolveStalePrefixItems(prefix, activeIds) {
+    for (const id7 of [...this.host.getItems().keys()]) {
+      if (id7.startsWith(prefix) && !activeIds.has(id7)) {
+        this.host.onInteractionResolved(id7);
+      }
+    }
+  }
+  registerBotTasks(botId, sessionId, name2, tasks) {
+    if (!Array.isArray(tasks)) return;
+    for (const task of tasks) {
+      if (isRecord15(task) && typeof task.sessionId === "string" && task.sessionId.length > 0) {
+        this.taskOwnerBySessionId.set(task.sessionId, { botId, sessionId, name: name2 });
+      }
+    }
+  }
+  reconcileBotCatalog(state2, workspaceId) {
+    if (Array.isArray(state2.bots)) {
+      this.reconcileBotsCatalog(state2.bots, workspaceId);
+    }
+    if (Array.isArray(state2.rooms)) {
+      this.reconcileRoomsCatalog(state2.rooms, workspaceId);
+    }
+  }
+  reconcileBotsCatalog(bots, workspaceId) {
+    this.botNamesById.clear();
+    this.taskOwnerBySessionId.clear();
+    for (const entry of bots) {
+      if (!isRecord15(entry) || typeof entry.id !== "string" || typeof entry.sessionId !== "string") continue;
+      const name2 = firstNonEmptyString(entry.name) ?? entry.id;
+      this.botNamesById.set(entry.id, { name: name2, sessionId: entry.sessionId });
+      this.rememberTitle(entry.sessionId, name2);
+      this.registerBotTasks(entry.id, entry.sessionId, name2, entry.tasks);
+      this.rememberBotMeta(entry.sessionId, name2, workspaceId);
+    }
+  }
+  reconcileRoomsCatalog(rooms, workspaceId) {
+    this.roomNamesById.clear();
+    for (const entry of rooms) {
+      if (!isRecord15(entry) || typeof entry.id !== "string") continue;
+      const sessionId = typeof entry.sessionId === "string" && entry.sessionId.length > 0 ? entry.sessionId : entry.id;
+      const name2 = firstNonEmptyString(entry.name) ?? entry.id;
+      this.roomNamesById.set(entry.id, { name: name2, sessionId });
+      this.rememberTitle(sessionId, name2);
+      this.rememberBotMeta(sessionId, name2, workspaceId);
+    }
+  }
+  rememberBotMeta(sessionId, sessionTitle, workspaceId) {
+    this.host.rememberMeta(sessionItemId("ds-bot", sessionId), {
+      backend: "ds-bot",
+      mode: "bot",
+      sessionId,
+      sessionTitle,
+      ...workspaceId === void 0 ? {} : { workspaceId }
+    });
+  }
+  reconcileBotApprovals(rawApprovals, workspaceId) {
+    const activeApprovalIds = /* @__PURE__ */ new Set();
+    for (const approval of rawApprovals) {
+      if (!isRecord15(approval) || typeof approval.id !== "string" || approval.id.length === 0) continue;
+      if (approval.answerable === false) continue;
+      if (isRecord15(approval.review) && approval.review.status === "reviewing") continue;
+      const { sessionId, sessionTitle } = this.resolveBotTarget(approval, [approval.sessionId, approval.botId, approval.id]);
+      const itemId = botApprovalItemId(approval.id);
+      activeApprovalIds.add(itemId);
+      const tool = typeof approval.tool === "string" ? approval.tool.trim() : "";
+      const reason = typeof approval.reason === "string" ? approval.reason.trim() : "";
+      const summary3 = [tool, reason].filter(Boolean).join(": ") || void 0;
+      this.host.onInteractionPending({
+        id: itemId,
+        backend: "ds-bot",
+        mode: "bot",
+        ...workspaceId === void 0 ? {} : { workspaceId },
+        sessionId,
+        sessionTitle,
+        status: "waiting_approval",
+        ...summary3 === void 0 ? {} : { summary: summary3 }
+      });
+    }
+    this.resolveStalePrefixItems("ds-bot:approval:", activeApprovalIds);
+  }
+  reconcileBotQuestions(questions, workspaceId) {
+    const activeQuestionIds = /* @__PURE__ */ new Set();
+    for (const [sessionId, rawQuestion] of Object.entries(questions)) {
+      if (!isRecord15(rawQuestion) || typeof rawQuestion.id !== "string" || rawQuestion.id.length === 0) continue;
+      const itemId = botQuestionItemId(sessionId, rawQuestion.id);
+      activeQuestionIds.add(itemId);
+      const summary3 = firstNonEmptyString(rawQuestion.question, rawQuestion.title, rawQuestion.prompt, rawQuestion.text);
+      this.host.onInteractionPending({
+        id: itemId,
+        backend: "ds-bot",
+        mode: "bot",
+        ...workspaceId === void 0 ? {} : { workspaceId },
+        sessionId,
+        sessionTitle: this.titleBySessionId.get(sessionId) ?? "DS-Bot",
+        status: "waiting_question",
+        ...summary3 === void 0 ? {} : { summary: summary3 }
+      });
+    }
+    this.resolveStalePrefixItems("ds-bot:question:", activeQuestionIds);
+  }
+  reconcileBotInbox(items, workspaceId) {
+    const activeInboxIds = /* @__PURE__ */ new Set();
+    for (const entry of items) {
+      if (!isRecord15(entry) || typeof entry.kind !== "string") continue;
+      const kind = entry.kind;
+      const isInboxApproval = BOT_INBOX_APPROVAL_KINDS.has(kind);
+      const isInboxQuestion = BOT_INBOX_QUESTION_KINDS.has(kind);
+      if (!isInboxApproval && !isInboxQuestion) continue;
+      const rawFromId = typeof entry.id === "string" && entry.id.startsWith(`${kind}:`) ? entry.id.slice(kind.length + 1) : entry.id;
+      const rawItemId = firstNonEmptyString(entry.ref, rawFromId, entry.callId, entry.requestId, entry.askId, entry.sessionId, entry.roomId, entry.botId);
+      if (rawItemId === void 0) continue;
+      const { sessionId, sessionTitle } = this.resolveBotTarget(
+        entry,
+        [entry.sessionId, entry.roomId, entry.botId, rawItemId],
+        firstNonEmptyString(entry.title, entry.name)
+      );
+      const summary3 = firstNonEmptyString(entry.summary, entry.reason, entry.text, entry.title);
+      const itemId = botInboxItemId(kind, rawItemId);
+      activeInboxIds.add(itemId);
+      this.host.onInteractionPending({
+        id: itemId,
+        backend: "ds-bot",
+        mode: "bot",
+        ...workspaceId === void 0 ? {} : { workspaceId },
+        sessionId,
+        sessionTitle,
+        status: isInboxApproval ? "waiting_approval" : "waiting_question",
+        ...summary3 === void 0 ? {} : { summary: summary3 }
+      });
+    }
+    this.resolveStalePrefixItems("ds-bot:inbox:", activeInboxIds);
+  }
+  collectActiveBotWork(entries, lookup, workspaceId, activeSessionIds) {
+    if (!isRecord15(entries)) return;
+    for (const [id7, workEntry] of Object.entries(entries)) {
+      if (!isBotWorkActive(workEntry)) continue;
+      const target3 = lookup.get(id7);
+      const sessionId = target3?.sessionId ?? id7;
+      activeSessionIds.add(sessionId);
+      this.host.onSessionRunning({
+        backend: "ds-bot",
+        mode: "bot",
+        ...workspaceId === void 0 ? {} : { workspaceId },
+        sessionId,
+        sessionTitle: target3?.name ?? this.titleBySessionId.get(sessionId) ?? id7
+      });
+    }
+  }
+  reconcileBotActiveWork(work, workspaceId) {
+    const activeSessionIds = /* @__PURE__ */ new Set();
+    this.collectActiveBotWork(work.bots, this.botNamesById, workspaceId, activeSessionIds);
+    this.collectActiveBotWork(work.rooms, this.roomNamesById, workspaceId, activeSessionIds);
+    for (const item of [...this.host.getItems().values()]) {
+      if (item.backend === "ds-bot" && item.status === "running" && !activeSessionIds.has(item.sessionId)) {
+        this.host.onSessionCompleted({
+          backend: "ds-bot",
+          mode: "bot",
+          ...item.workspaceId === void 0 ? {} : { workspaceId: item.workspaceId },
+          sessionId: item.sessionId,
+          sessionTitle: item.sessionTitle
+        });
+      }
+    }
+  }
+  /**
+   * Removes harness items for bot-owned sessions after the bot ownership map is
+   * (re)built, covering the cold-start window where a harness event arrived
+   * before the bot state was known. Running items are always dropped because the
+   * ds-bot channel is the authoritative reporter; unread completion items are
+   * only dropped when a ds-bot item for the same session already exists, so a
+   * unique completion notice is never silently swallowed.
+   */
+  pruneSuppressedHarnessItems() {
+    const items = this.host.getItems();
+    const dsBotSessionIds = /* @__PURE__ */ new Set();
+    for (const item of items.values()) {
+      if (item.backend === "ds-bot") dsBotSessionIds.add(item.sessionId);
+    }
+    for (const item of [...items.values()]) {
+      if (item.backend !== "harness") continue;
+      if (!this.isBotOwnedSession(item.sessionId)) continue;
+      const unread = item.status === "completed_unread" || item.status === "failed_unread";
+      if (item.status === "running" || unread && dsBotSessionIds.has(item.sessionId)) {
+        this.host.removeItem(item.id);
+      }
+    }
+  }
+  observeBotNotices(value) {
+    for (const entry of extractNoticeEntries(value)) {
+      if (isRecord15(entry)) {
+        this.handleBotNoticeEntry(entry);
+      }
+    }
+    this.pruneSuppressedHarnessItems();
+  }
+  resolveNoticeContext(entry) {
+    const room = typeof entry.roomId === "string" ? this.roomNamesById.get(entry.roomId) : void 0;
+    const bot = typeof entry.botId === "string" ? this.botNamesById.get(entry.botId) : void 0;
+    const sessionId = room?.sessionId ?? bot?.sessionId ?? firstNonEmptyString(entry.sessionId, entry.botId, entry.roomId, entry.id);
+    if (sessionId === void 0) return void 0;
+    const title = firstNonEmptyString(entry.title, entry.name, entry.botName, entry.roomName) ?? room?.name ?? bot?.name ?? this.titleBySessionId.get(sessionId) ?? "DS-Bot";
+    const summary3 = firstNonEmptyString(entry.summary, entry.message, entry.reason, entry.text);
+    const kind = typeof entry.kind === "string" ? entry.kind : typeof entry.type === "string" ? entry.type : "";
+    return { sessionId, title, summary: summary3, kind };
+  }
+  handleBotNoticeEntry(entry) {
+    const context = this.resolveNoticeContext(entry);
+    if (context === void 0) return;
+    const { sessionId, title, summary: summary3, kind } = context;
+    if (kind === "approval" || kind === "waiting_approval") {
+      this.handleApprovalNotice(entry, sessionId, title, summary3);
+    } else if (kind === "question" || kind === "waiting_question") {
+      this.handleQuestionNotice(entry, sessionId, title, summary3);
+    } else if (FAILED_NOTICE_KINDS.has(kind)) {
+      this.host.onSessionCompleted({
+        backend: "ds-bot",
+        mode: "bot",
+        sessionId,
+        sessionTitle: title,
+        failed: true,
+        ...summary3 === void 0 ? {} : { summary: summary3 }
+      });
+    } else if (COMPLETED_NOTICE_KINDS.has(kind)) {
+      this.host.onSessionCompleted({
+        backend: "ds-bot",
+        mode: "bot",
+        sessionId,
+        sessionTitle: title,
+        ...summary3 === void 0 ? {} : { summary: summary3 }
+      });
+    }
+  }
+  handleApprovalNotice(entry, sessionId, title, summary3) {
+    const explicitId = firstNonEmptyString(entry.approvalId, entry.id);
+    const hasExistingApproval = [...this.host.getItems().values()].some((i) => i.id.startsWith("ds-bot:approval:") && i.sessionId === sessionId);
+    if (explicitId === void 0 && hasExistingApproval) return;
+    this.host.onInteractionPending({
+      id: botApprovalItemId(explicitId ?? sessionId),
+      backend: "ds-bot",
+      mode: "bot",
+      sessionId,
+      sessionTitle: title,
+      status: "waiting_approval",
+      ...summary3 === void 0 ? {} : { summary: summary3 }
+    });
+  }
+  handleQuestionNotice(entry, sessionId, title, summary3) {
+    const explicitId = firstNonEmptyString(entry.questionId, entry.id);
+    const hasExistingQuestion = [...this.host.getItems().values()].some((i) => i.id.startsWith(`ds-bot:question:${sessionId}:`));
+    if (explicitId === void 0 && hasExistingQuestion) return;
+    this.host.onInteractionPending({
+      id: botQuestionItemId(sessionId, explicitId ?? "notice"),
+      backend: "ds-bot",
+      mode: "bot",
+      sessionId,
+      sessionTitle: title,
+      status: "waiting_question",
+      ...summary3 === void 0 ? {} : { summary: summary3 }
+    });
+  }
+  rememberTitle(sessionId, title) {
+    setBoundedLru(this.titleBySessionId, sessionId, title, MAX_TRACKED_TITLES);
+  }
+};
+function extractNoticeEntries(value) {
+  if (Array.isArray(value)) return value;
+  if (!isRecord15(value)) return [];
+  if (Array.isArray(value.notices)) return value.notices;
+  if (Array.isArray(value.items)) return value.items;
+  return [];
+}
+
+// packages/plugin/src/attention-tracker/harness-observer.ts
 var SESSION_CATALOG_PROJECTION_KEYS = /* @__PURE__ */ new Set([
   "title",
   "sessionTitle",
@@ -105980,6 +106992,550 @@ var SESSION_CATALOG_PROJECTION_KEYS = /* @__PURE__ */ new Set([
   "permissions",
   "agentTeam"
 ]);
+var HarnessObserver = class {
+  constructor(host) {
+    this.host = host;
+  }
+  started = false;
+  controller;
+  iterator;
+  task;
+  backoff = new CancellableBackoff();
+  hasControlBaseline = false;
+  activeHarnessEventStreams = 0;
+  harnessTurnFailed = /* @__PURE__ */ new Set();
+  projectedHarnessQuestionIds = /* @__PURE__ */ new Map();
+  harnessQuestionProjectionSeqs = /* @__PURE__ */ new Map();
+  harnessQuestionEventToItemId = /* @__PURE__ */ new Map();
+  observedControlSessionIds = /* @__PURE__ */ new Set();
+  observedControlSessionStates = /* @__PURE__ */ new Map();
+  isStarted() {
+    return this.started;
+  }
+  start(observerGateway) {
+    if (this.host.isClosed() || this.started) return;
+    this.started = true;
+    this.host.onTaskStarted();
+    this.task = this.runHarnessObserver(observerGateway).finally(() => {
+      if (this.task !== void 0) this.task = void 0;
+      this.host.onTaskFinished(observerGateway);
+    });
+  }
+  cancelTimersAndWakes() {
+    this.backoff.cancel();
+  }
+  detachLifecycle() {
+    const lifecycle = {
+      controller: this.controller,
+      iterator: this.iterator,
+      task: this.task
+    };
+    this.controller = void 0;
+    this.iterator = void 0;
+    this.task = void 0;
+    return lifecycle;
+  }
+  clearState() {
+    this.harnessTurnFailed.clear();
+    this.projectedHarnessQuestionIds.clear();
+    this.harnessQuestionProjectionSeqs.clear();
+    this.harnessQuestionEventToItemId.clear();
+    this.observedControlSessionIds.clear();
+    this.observedControlSessionStates.clear();
+    this.hasControlBaseline = false;
+    this.activeHarnessEventStreams = 0;
+  }
+  clearHarnessTurnFailed(sessionId) {
+    this.harnessTurnFailed.delete(sessionId);
+  }
+  clearHarnessSessionState(sessionId) {
+    this.harnessTurnFailed.delete(sessionId);
+    this.projectedHarnessQuestionIds.delete(sessionId);
+    this.harnessQuestionProjectionSeqs.delete(sessionId);
+  }
+  unmapResolvedInteraction(itemId) {
+    for (const [eventId, mappedId] of this.harnessQuestionEventToItemId) {
+      if (mappedId === itemId) this.harnessQuestionEventToItemId.delete(eventId);
+    }
+  }
+  /** Observe live Harness `$events` frames forwarded through an authenticated client bridge. */
+  observeHarnessEventFrame(frame) {
+    if (this.host.isClosed()) return;
+    this.handleHarnessEventFrame(frame);
+  }
+  /**
+   * Observe a settled `$events/result` RPC forwarded by an authenticated client bridge.
+   * The official Gateway removes the answering client from `deliveries` before
+   * sending `cancel` frames, so a sole answering client never receives `cancel`
+   * back on its own `$events` stream.
+   */
+  observeHarnessEventResult(eventId, outcomeKind) {
+    if (this.host.isClosed() || eventId.length === 0) return;
+    const settles = outcomeKind === void 0 || outcomeKind === "result" || outcomeKind === "rejected" || outcomeKind === "next" && this.activeHarnessEventStreams <= 1;
+    if (!settles) return;
+    this.resolveHarnessEventId(eventId);
+  }
+  /** Track active forwarded `$events` streams across all authenticated bridges. */
+  onHarnessEventStreamOpened() {
+    if (this.host.isClosed()) return;
+    this.activeHarnessEventStreams += 1;
+  }
+  /**
+   * When the last forwarded `$events` stream closes, purge `$events`-sourced
+   * transient waterfall items and `running` projections so they cannot linger as
+   * zombies if resolved while zero clients are attached. Still-pending waterfalls
+   * are re-delivered by the Gateway with the same `eventId` on reconnect, while
+   * durable `session/control` projected `userQuestions` remain tracked.
+   */
+  onHarnessEventStreamClosed() {
+    if (this.host.isClosed()) return;
+    this.activeHarnessEventStreams = Math.max(0, this.activeHarnessEventStreams - 1);
+    if (this.activeHarnessEventStreams > 0) return;
+    this.harnessQuestionEventToItemId.clear();
+    this.harnessTurnFailed.clear();
+    this.host.deleteHarnessTurnStarted();
+    const staleIds = [];
+    for (const item of this.host.getItems().values()) {
+      if (item.backend !== "harness") continue;
+      if (item.status === "waiting_approval" || item.status === "running") {
+        staleIds.push(item.id);
+      } else if (item.status === "waiting_question" && !this.isProjectedHarnessQuestion(item.id)) {
+        staleIds.push(item.id);
+      }
+    }
+    for (const id7 of staleIds) {
+      this.host.removeItem(id7);
+    }
+  }
+  // ── Passive read-only `session/control` observer ──────────────────────────
+  async runHarnessObserver(gateway) {
+    let attempt = 0;
+    while (!this.host.isClosed()) {
+      const outcome = await this.runHarnessObserverAttempt(gateway, attempt);
+      attempt = outcome.attempt;
+      if (this.host.isClosed() || outcome.terminal) break;
+      const delayMs = this.host.observerBackoffMs[Math.min(attempt, this.host.observerBackoffMs.length - 1)] ?? 6e4;
+      attempt += 1;
+      await this.backoff.wait(delayMs, this.host.isClosed);
+    }
+  }
+  async runHarnessObserverAttempt(gateway, initialAttempt) {
+    const controller = new AbortController();
+    this.controller = controller;
+    let iterator;
+    let attempt = initialAttempt;
+    let terminal = false;
+    try {
+      const stream = await gateway.open("session/control", { args: {} }, controller.signal);
+      if (this.host.isClosed() || controller.signal.aborted) {
+        return { terminal: false, attempt };
+      }
+      iterator = stream[Symbol.asyncIterator]();
+      this.iterator = iterator;
+      attempt = await this.consumeHarnessControlStream(controller, iterator, attempt);
+    } catch (error62) {
+      if (!this.host.isClosed() && !controller.signal.aborted) {
+        const failure4 = gateway.failure(error62);
+        this.host.logger?.debug("harness attention observer degraded", {
+          code: failure4.code,
+          attempt
+        });
+        terminal = this.isTerminalHarnessError(failure4.code, attempt);
+      }
+    } finally {
+      if (this.iterator === iterator) this.iterator = void 0;
+      if (this.controller === controller) this.controller = void 0;
+      controller.abort();
+      await iterator?.return?.().catch(() => void 0);
+    }
+    return { terminal, attempt };
+  }
+  async consumeHarnessControlStream(controller, iterator, initialAttempt) {
+    let attempt = initialAttempt;
+    while (!this.host.isClosed() && !controller.signal.aborted) {
+      const next = await iterator.next();
+      if (next.done || this.host.isClosed() || controller.signal.aborted) break;
+      if (isRecord15(next.value) && (next.value.type === "baseline" || next.value.type === "projection")) {
+        attempt = 0;
+      }
+      this.handleHarnessControlFrame(next.value);
+    }
+    return attempt;
+  }
+  isTerminalHarnessError(code, attempt) {
+    if (TERMINAL_OBSERVER_ERROR_CODES.has(code)) return true;
+    return code === "gateway/service-unavailable" && attempt >= this.host.observerBackoffMs.length;
+  }
+  handleHarnessControlFrame(frame) {
+    if (!isRecord15(frame) || typeof frame.type !== "string") return;
+    if (frame.type === "baseline" && isRecord15(frame.value) && isRecord15(frame.value.projections)) {
+      this.handleHarnessBaselineFrame(frame.value.projections);
+      return;
+    }
+    if (frame.type === "projection" && typeof frame.sessionId === "string" && frame.sessionId.length > 0) {
+      this.handleHarnessProjectionFrame(frame.sessionId, frame);
+    }
+  }
+  handleHarnessBaselineFrame(projections) {
+    const nextIds = /* @__PURE__ */ new Set();
+    const sessionsWithUserQuestions = /* @__PURE__ */ new Set();
+    const baselineStates = [];
+    for (const [sessionId, block] of Object.entries(projections)) {
+      if (sessionId.length === 0) continue;
+      addBoundedLru(nextIds, sessionId, MAX_TRACKED_TITLES);
+      this.applyBaselineProjectionBlock(sessionId, block, sessionsWithUserQuestions, baselineStates);
+    }
+    this.resolveRemovedBaselineQuestions(sessionsWithUserQuestions);
+    this.reconcileBaselineCatalog(nextIds, baselineStates);
+  }
+  applyBaselineProjectionBlock(sessionId, block, sessionsWithUserQuestions, baselineStates) {
+    if (!isRecord15(block) || !isRecord15(block.values)) return;
+    const seq = typeof block.asOfSeq === "number" ? block.asOfSeq : void 0;
+    if (Object.hasOwn(block.values, "title")) {
+      this.applyHarnessControlProjection(sessionId, "title", block.values.title, seq);
+    }
+    if (Object.hasOwn(block.values, "userQuestions")) {
+      sessionsWithUserQuestions.add(sessionId);
+      this.applyHarnessControlProjection(sessionId, "userQuestions", block.values.userQuestions, seq);
+    }
+    if (Object.hasOwn(block.values, "status")) {
+      baselineStates.push([sessionId, "status", block.values.status]);
+    }
+    if (Object.hasOwn(block.values, "turnState")) {
+      baselineStates.push([sessionId, "turnState", block.values.turnState]);
+    }
+  }
+  resolveRemovedBaselineQuestions(sessionsWithUserQuestions) {
+    for (const [sessionId, ids] of [...this.projectedHarnessQuestionIds.entries()]) {
+      if (sessionsWithUserQuestions.has(sessionId)) continue;
+      this.projectedHarnessQuestionIds.delete(sessionId);
+      for (const id7 of ids) this.host.onInteractionResolved(id7);
+    }
+  }
+  reconcileBaselineCatalog(nextIds, baselineStates) {
+    if (!this.hasControlBaseline) {
+      this.hasControlBaseline = true;
+      this.observedControlSessionIds.clear();
+      this.observedControlSessionStates.clear();
+      for (const id7 of nextIds) this.observedControlSessionIds.add(id7);
+      for (const [sessionId, key, value] of baselineStates) {
+        if (nextIds.has(sessionId)) {
+          this.recordControlSessionStateTransition(sessionId, key, value);
+        }
+      }
+      return;
+    }
+    let catalogChanged = !sameStringSet(this.observedControlSessionIds, nextIds);
+    if (catalogChanged) {
+      this.observedControlSessionIds.clear();
+      for (const id7 of nextIds) this.observedControlSessionIds.add(id7);
+      for (const sessionId of [...this.observedControlSessionStates.keys()]) {
+        if (!nextIds.has(sessionId)) this.observedControlSessionStates.delete(sessionId);
+      }
+    }
+    for (const [sessionId, key, value] of baselineStates) {
+      if (nextIds.has(sessionId) && this.recordControlSessionStateTransition(sessionId, key, value)) {
+        catalogChanged = true;
+      }
+    }
+    if (catalogChanged) this.notifyHarnessSessionCatalogChanged();
+  }
+  handleHarnessProjectionFrame(sessionId, frame) {
+    let catalogChanged = this.rememberControlSessionId(sessionId);
+    const seq = typeof frame.seq === "number" ? frame.seq : void 0;
+    if (Array.isArray(frame.changes)) {
+      if (this.applyProjectionChangeList(sessionId, frame.changes, seq)) {
+        catalogChanged = true;
+      }
+      if (catalogChanged) this.notifyHarnessSessionCatalogChanged();
+      return;
+    }
+    if (typeof frame.key === "string") {
+      if (this.checkCatalogProjectionChange(sessionId, frame.key, frame.value)) {
+        catalogChanged = true;
+      }
+      this.applyHarnessControlProjection(sessionId, frame.key, frame.value, seq);
+    }
+    if (catalogChanged) this.notifyHarnessSessionCatalogChanged();
+  }
+  applyProjectionChangeList(sessionId, changes, seq) {
+    let catalogChanged = false;
+    for (const change of changes) {
+      if (!isRecord15(change) || typeof change.key !== "string") continue;
+      if (change.key === "title") {
+        this.applyHarnessControlProjection(sessionId, "title", change.val, seq);
+      }
+      if (this.checkCatalogProjectionChange(sessionId, change.key, change.val)) {
+        catalogChanged = true;
+      }
+    }
+    for (const change of changes) {
+      if (isRecord15(change) && change.key === "userQuestions") {
+        this.applyHarnessControlProjection(sessionId, "userQuestions", change.val, seq);
+      }
+    }
+    return catalogChanged;
+  }
+  checkCatalogProjectionChange(sessionId, key, value) {
+    if (SESSION_CATALOG_PROJECTION_KEYS.has(key)) return true;
+    if (key === "status" || key === "turnState") {
+      return this.recordControlSessionStateTransition(sessionId, key, value);
+    }
+    return false;
+  }
+  rememberControlSessionId(sessionId) {
+    return addBoundedLru(this.observedControlSessionIds, sessionId, MAX_TRACKED_TITLES);
+  }
+  recordControlSessionStateTransition(sessionId, key, value) {
+    const signature = controlStateSignature(value);
+    const existing = this.observedControlSessionStates.get(sessionId);
+    const previous = existing?.[key];
+    setBoundedLru(
+      this.observedControlSessionStates,
+      sessionId,
+      { ...existing, [key]: signature },
+      MAX_TRACKED_TITLES
+    );
+    return previous !== signature;
+  }
+  notifyHarnessSessionCatalogChanged() {
+    try {
+      this.host.onHarnessSessionCatalogChanged?.();
+    } catch {
+    }
+  }
+  applyHarnessControlProjection(sessionId, key, value, seq) {
+    if (key === "title") {
+      this.applyHarnessTitleProjection(sessionId, value);
+      return;
+    }
+    if (key === "userQuestions") {
+      this.applyHarnessUserQuestionsProjection(sessionId, value, seq);
+    }
+  }
+  applyHarnessTitleProjection(sessionId, value) {
+    const sessionTitle = firstNonEmptyString(value);
+    if (sessionTitle === void 0) return;
+    this.host.rememberMeta(sessionItemId("harness", sessionId), {
+      backend: "harness",
+      mode: "agent",
+      sessionId,
+      sessionTitle
+    });
+  }
+  applyHarnessUserQuestionsProjection(sessionId, value, seq) {
+    const previousSeq = this.harnessQuestionProjectionSeqs.get(sessionId);
+    if (seq !== void 0 && previousSeq !== void 0 && seq < previousSeq) return;
+    if (value === null || value === void 0) {
+      if (seq !== void 0) this.rememberHarnessQuestionSeq(sessionId, seq);
+      this.clearProjectedHarnessQuestions(sessionId);
+      return;
+    }
+    if (!isRecord15(value) || !Array.isArray(value.active)) return;
+    if ("settled" in value && value.settled !== void 0 && !Array.isArray(value.settled)) return;
+    if (seq !== void 0) this.rememberHarnessQuestionSeq(sessionId, seq);
+    const nextActiveIds = this.collectActiveHarnessQuestions(sessionId, value.active);
+    this.resolveInactiveHarnessQuestions(sessionId, value.settled, nextActiveIds);
+    if (nextActiveIds.size === 0) this.projectedHarnessQuestionIds.delete(sessionId);
+    else this.projectedHarnessQuestionIds.set(sessionId, nextActiveIds);
+  }
+  clearProjectedHarnessQuestions(sessionId) {
+    const previous = this.projectedHarnessQuestionIds.get(sessionId);
+    if (previous === void 0) return;
+    this.projectedHarnessQuestionIds.delete(sessionId);
+    for (const id7 of previous) this.host.onInteractionResolved(id7);
+  }
+  collectActiveHarnessQuestions(sessionId, activeRows) {
+    const nextActiveIds = /* @__PURE__ */ new Set();
+    for (const row of activeRows) {
+      if (!isRecord15(row) || typeof row.callId !== "string" || row.callId.length === 0) continue;
+      if (row.state !== "open" && row.state !== "continued") continue;
+      if (row.questions !== void 0 && !Array.isArray(row.questions)) continue;
+      const itemId = harnessProjectedQuestionItemId(sessionId, row.callId);
+      nextActiveIds.add(itemId);
+      const summary3 = extractHarnessQuestionSummary(row);
+      this.host.onInteractionPending({
+        id: itemId,
+        backend: "harness",
+        mode: "agent",
+        sessionId,
+        status: "waiting_question",
+        ...summary3 === void 0 ? {} : { summary: summary3 }
+      });
+    }
+    return nextActiveIds;
+  }
+  resolveInactiveHarnessQuestions(sessionId, settledRows, nextActiveIds) {
+    const previous = this.projectedHarnessQuestionIds.get(sessionId);
+    if (previous !== void 0) {
+      for (const prevId of previous) {
+        if (!nextActiveIds.has(prevId)) this.host.onInteractionResolved(prevId);
+      }
+    }
+    if (!Array.isArray(settledRows)) return;
+    for (const row of settledRows) {
+      if (!isRecord15(row) || typeof row.callId !== "string" || row.callId.length === 0) continue;
+      const settledId = harnessProjectedQuestionItemId(sessionId, row.callId);
+      if (!nextActiveIds.has(settledId)) this.host.onInteractionResolved(settledId);
+    }
+  }
+  rememberHarnessQuestionSeq(sessionId, seq) {
+    setBoundedLru(this.harnessQuestionProjectionSeqs, sessionId, seq, MAX_SESSION_METADATA_ENTRIES);
+  }
+  // ── Forwarded `$events` frame handling ────────────────────────────────────
+  handleHarnessEventFrame(frame) {
+    if (!isRecord15(frame) || typeof frame.type !== "string") return;
+    if (frame.type === "emit" && typeof frame.event === "string" && Array.isArray(frame.args)) {
+      this.handleHarnessEmit(frame.event, frame.args);
+      return;
+    }
+    if (frame.type === "waterfall" && typeof frame.eventId === "string" && typeof frame.agentId === "string" && isRecord15(frame.request)) {
+      this.handleHarnessWaterfall(frame.event, frame.eventId, frame.agentId, frame.request);
+      return;
+    }
+    if (frame.type === "cancel" && typeof frame.eventId === "string") {
+      this.resolveHarnessEventId(frame.eventId);
+    }
+  }
+  resolveHarnessEventId(eventId) {
+    this.host.onInteractionResolved(harnessApprovalItemId(eventId));
+    this.host.onInteractionResolved(harnessQuestionItemId(eventId));
+    const mappedQuestionId = this.harnessQuestionEventToItemId.get(eventId);
+    if (mappedQuestionId !== void 0) {
+      this.harnessQuestionEventToItemId.delete(eventId);
+      if (!this.isProjectedHarnessQuestion(mappedQuestionId)) {
+        this.host.onInteractionResolved(mappedQuestionId);
+      }
+    }
+  }
+  isProjectedHarnessQuestion(itemId) {
+    for (const ids of this.projectedHarnessQuestionIds.values()) {
+      if (ids.has(itemId)) return true;
+    }
+    return false;
+  }
+  handleHarnessEmit(event2, args) {
+    switch (event2) {
+      case "api-session/added":
+      case "api-session/updated":
+        this.handleHarnessSessionUpsertEmit(args[0]);
+        return;
+      case "api-session/removed":
+        this.handleHarnessSessionRemovedEmit(args[0]);
+        return;
+      case "api-session/status":
+        this.handleHarnessSessionStatusEmit(args[0], args[1]);
+        return;
+      case "api-session/activity":
+        this.handleHarnessSessionActivityEmit(args[0], args[1]);
+        return;
+      case "api-session/error":
+        this.handleHarnessSessionErrorEmit(args[0], args[1]);
+    }
+  }
+  handleHarnessSessionUpsertEmit(raw) {
+    if (!isRecord15(raw) || typeof raw.sessionId !== "string" || raw.sessionId.length === 0) return;
+    const sessionId = raw.sessionId;
+    const projections = isRecord15(raw.projections) && isRecord15(raw.projections.values) ? raw.projections.values : void 0;
+    const sessionTitle = firstNonEmptyString(projections?.title, raw.title, raw.name);
+    const workspaceId = firstNonEmptyString(raw.workspaceId);
+    const workspaceLabel = firstNonEmptyString(raw.workspaceLabel, raw.workspaceName);
+    const info = {
+      backend: "harness",
+      mode: "agent",
+      sessionId,
+      ...sessionTitle === void 0 ? {} : { sessionTitle },
+      ...workspaceId === void 0 ? {} : { workspaceId },
+      ...workspaceLabel === void 0 ? {} : { workspaceLabel }
+    };
+    this.host.rememberMeta(sessionItemId("harness", sessionId), info);
+    if (raw.running === true) {
+      this.host.onSessionRunning(info);
+    }
+  }
+  handleHarnessSessionRemovedEmit(sessionId) {
+    if (typeof sessionId !== "string" || sessionId.length === 0) return;
+    this.host.onSessionRemoved("harness", sessionId);
+  }
+  handleHarnessSessionStatusEmit(sessionId, running) {
+    if (typeof sessionId !== "string" || sessionId.length === 0 || typeof running !== "boolean") return;
+    if (running) {
+      this.host.onSessionRunning({ backend: "harness", mode: "agent", sessionId });
+      return;
+    }
+    const key = sessionItemId("harness", sessionId);
+    const existingStatus = this.host.getItems().get(key)?.status;
+    const wasRunning = this.host.hasTurnStarted(key) || existingStatus === "running";
+    const failed = this.harnessTurnFailed.delete(sessionId);
+    if (!wasRunning && !failed) return;
+    if (failed && existingStatus === "failed_unread") {
+      this.host.deleteTurnStarted(key);
+      return;
+    }
+    this.host.onSessionCompleted({ backend: "harness", mode: "agent", sessionId, failed });
+  }
+  handleHarnessSessionActivityEmit(sessionId, updatedAt) {
+    if (typeof sessionId !== "string" || sessionId.length === 0 || typeof updatedAt !== "number" || !Number.isFinite(updatedAt) || updatedAt < 0) return;
+    this.host.updateRunningItemUpdatedAt(sessionItemId("harness", sessionId), updatedAt);
+  }
+  handleHarnessSessionErrorEmit(sessionId, rawMessage) {
+    if (typeof sessionId !== "string" || sessionId.length === 0) return;
+    const message = typeof rawMessage === "string" ? rawMessage : void 0;
+    this.harnessTurnFailed.add(sessionId);
+    this.host.onSessionCompleted({
+      backend: "harness",
+      mode: "agent",
+      sessionId,
+      failed: true,
+      ...message === void 0 ? {} : { summary: message }
+    });
+  }
+  handleHarnessWaterfall(event2, eventId, sessionId, request2) {
+    if (event2 === "approval/request") {
+      this.handleHarnessApprovalWaterfall(eventId, sessionId, request2);
+      return;
+    }
+    if (event2 === "user-questions/request") {
+      this.handleHarnessQuestionWaterfall(eventId, sessionId, request2);
+    }
+  }
+  handleHarnessApprovalWaterfall(eventId, sessionId, request2) {
+    const toolName = firstNonEmptyString(request2.toolName);
+    const reason = firstNonEmptyString(request2.reason);
+    const summary3 = [toolName, reason].filter(Boolean).join(": ") || void 0;
+    this.host.onInteractionPending({
+      id: harnessApprovalItemId(eventId),
+      backend: "harness",
+      mode: "agent",
+      sessionId,
+      status: "waiting_approval",
+      ...summary3 === void 0 ? {} : { summary: summary3 }
+    });
+  }
+  handleHarnessQuestionWaterfall(eventId, sessionId, request2) {
+    const summary3 = extractHarnessQuestionSummary(request2);
+    const wait = isRecord15(request2.wait) ? request2.wait : void 0;
+    const callId = typeof wait?.callId === "string" && wait.callId.length > 0 ? wait.callId : void 0;
+    const itemId = callId === void 0 ? harnessQuestionItemId(eventId) : harnessProjectedQuestionItemId(sessionId, callId);
+    if (callId !== void 0) {
+      setBoundedLru(this.harnessQuestionEventToItemId, eventId, itemId, MAX_SESSION_METADATA_ENTRIES);
+    }
+    this.host.onInteractionPending({
+      id: itemId,
+      backend: "harness",
+      mode: "agent",
+      sessionId,
+      status: "waiting_question",
+      ...summary3 === void 0 ? {} : { summary: summary3 }
+    });
+  }
+};
+
+// packages/plugin/src/attention-tracker.ts
+var DEFAULT_ATTENTION_TOKEN_TTL_MS = 15 * 6e4;
+var MAX_ATTENTION_TOKENS = 128;
+var DEFAULT_DIGEST_DEBOUNCE_MS = 1500;
+var NORMAL_TURN_COMPLETED_MIN_MS = 15e3;
 var HostAttentionTracker = class {
   constructor(options = {}) {
     this.options = options;
@@ -105988,7 +107544,55 @@ var HostAttentionTracker = class {
     this.maxTokens = options.maxTokens ?? MAX_ATTENTION_TOKENS;
     this.debounceMs = options.debounceMs ?? DEFAULT_DIGEST_DEBOUNCE_MS;
     this.normalTurnMinMs = options.normalTurnMinMs ?? NORMAL_TURN_COMPLETED_MIN_MS;
-    this.observerBackoffMs = options.observerBackoffMs ?? DEFAULT_OBSERVER_BACKOFF_MS;
+    const observerBackoffMs = options.observerBackoffMs ?? DEFAULT_OBSERVER_BACKOFF_MS;
+    this.dsBotReconciler = new DsBotReconciler({
+      isClosed: () => this.closed,
+      getItems: () => this.items,
+      rememberMeta: (key, info) => this.rememberMeta(key, info),
+      onSessionRunning: (info) => this.onSessionRunning(info),
+      onSessionCompleted: (info) => this.onSessionCompleted(info),
+      onInteractionPending: (info) => this.onInteractionPending(info),
+      onInteractionResolved: (itemId) => this.onInteractionResolved(itemId),
+      removeItem: (itemId) => this.removeItem(itemId)
+    });
+    this.dsBotFeedObserver = new DsBotFeedObserver({
+      isClosed: () => this.closed,
+      observerBackoffMs,
+      logger: options.logger,
+      observeBotResponse: (route, body, result) => this.observeBotResponse(route, body, result),
+      onTaskStarted: () => {
+        this.activeObserverTasks += 1;
+      },
+      onTaskFinished: (gateway) => {
+        void this.releaseObserverGatewayIfIdle(gateway);
+      }
+    });
+    this.harnessObserver = new HarnessObserver({
+      isClosed: () => this.closed,
+      observerBackoffMs,
+      logger: options.logger,
+      onHarnessSessionCatalogChanged: options.onHarnessSessionCatalogChanged,
+      getItems: () => this.items,
+      updateRunningItemUpdatedAt: (key, updatedAt) => this.updateRunningItemUpdatedAt(key, updatedAt),
+      hasTurnStarted: (key) => this.turnStartedAt.has(key),
+      deleteTurnStarted: (key) => {
+        this.turnStartedAt.delete(key);
+      },
+      deleteHarnessTurnStarted: () => this.deleteHarnessTurnStarted(),
+      rememberMeta: (key, info) => this.rememberMeta(key, info),
+      onSessionRunning: (info) => this.onSessionRunning(info),
+      onSessionCompleted: (info) => this.onSessionCompleted(info),
+      onSessionRemoved: (backend, sessionId, acpAdapter) => this.onSessionRemoved(backend, sessionId, acpAdapter),
+      onInteractionPending: (info) => this.onInteractionPending(info),
+      onInteractionResolved: (itemId) => this.onInteractionResolved(itemId),
+      removeItem: (itemId) => this.removeItem(itemId),
+      onTaskStarted: () => {
+        this.activeObserverTasks += 1;
+      },
+      onTaskFinished: (gateway) => {
+        void this.releaseObserverGatewayIfIdle(gateway);
+      }
+    });
     this.lastDigest = this.buildDigest(null, "silent");
   }
   items = /* @__PURE__ */ new Map();
@@ -105996,85 +107600,42 @@ var HostAttentionTracker = class {
   followers = /* @__PURE__ */ new Map();
   sessionMeta = /* @__PURE__ */ new Map();
   turnStartedAt = /* @__PURE__ */ new Map();
-  harnessTurnFailed = /* @__PURE__ */ new Set();
-  projectedHarnessQuestionIds = /* @__PURE__ */ new Map();
-  harnessQuestionProjectionSeqs = /* @__PURE__ */ new Map();
-  harnessQuestionEventToItemId = /* @__PURE__ */ new Map();
-  observedControlSessionIds = /* @__PURE__ */ new Set();
-  observedControlSessionStates = /* @__PURE__ */ new Map();
   criticalNotifiedIds = /* @__PURE__ */ new Set();
-  botNamesById = /* @__PURE__ */ new Map();
-  roomNamesById = /* @__PURE__ */ new Map();
-  titleBySessionId = /* @__PURE__ */ new Map();
-  taskOwnerBySessionId = /* @__PURE__ */ new Map();
-  botWorkspaceId;
   now;
   tokenTtlMs;
   maxTokens;
   debounceMs;
   normalTurnMinMs;
-  observerBackoffMs;
-  hasControlBaseline = false;
+  dsBotReconciler;
+  dsBotFeedObserver;
+  harnessObserver;
   revision = 0;
   previousBlockingCount = 0;
-  activeHarnessEventStreams = 0;
   lastDigest;
   debounceTimer;
   pendingSilentHint;
   closed = false;
-  started = false;
   observerGateway;
   activeObserverTasks = 0;
-  observerController;
-  observerIterator;
-  observerTask;
-  observerRetryTimer;
-  observerRetryWake;
-  botObserverStarted = false;
-  botObserverController;
-  botObserverIterator;
-  botObserverTask;
-  botObserverRetryTimer;
-  botObserverRetryWake;
-  botStateSyncTimer;
-  botStateSyncInFlight = false;
-  botStateSyncPendingFull = false;
-  botStateSyncPendingLive = false;
-  botStateRevision;
-  botStateLiveKey;
   /** Start passive read-only `session/control` observation when the Host Harness supports it. */
   start(harnessVersion) {
-    if (this.closed || this.started) return;
+    if (this.closed || this.harnessObserver.isStarted()) return;
     const gateway = this.options.localGateway;
     if (gateway?.supportsCarrier !== true || !isLiveSessionEventsHarnessVersion(harnessVersion)) return;
-    const observerGateway = gateway.createPeer?.({ interactions: "none" });
+    const observerGateway = this.observerGateway ?? gateway.createPeer?.({ interactions: "none" });
     if (observerGateway === void 0 || observerGateway === gateway) return;
-    this.started = true;
     this.observerGateway = observerGateway;
-    this.activeObserverTasks += 1;
-    this.observerTask = this.runHarnessObserver(observerGateway).finally(() => {
-      if (this.observerTask !== void 0) this.observerTask = void 0;
-      void this.releaseObserverGatewayIfIdle(observerGateway);
-    });
+    this.harnessObserver.start(observerGateway);
   }
   /** Start passive local `dsBot/feed` observation for 0-client DS-Bot attention updates. */
   startBotFeed() {
-    if (this.closed || this.botObserverStarted) return;
+    if (this.closed || this.dsBotFeedObserver.isStarted()) return;
     const gateway = this.options.localGateway;
     if (gateway?.supportsCarrier !== true) return;
     const observerGateway = this.observerGateway ?? gateway.createPeer?.({ interactions: "none" });
     if (observerGateway === void 0 || observerGateway === gateway) return;
     this.observerGateway = observerGateway;
-    this.startBotObserver(observerGateway);
-  }
-  startBotObserver(observerGateway) {
-    if (this.closed || this.botObserverStarted) return;
-    this.botObserverStarted = true;
-    this.activeObserverTasks += 1;
-    this.botObserverTask = this.runDsBotObserver(observerGateway).finally(() => {
-      if (this.botObserverTask !== void 0) this.botObserverTask = void 0;
-      void this.releaseObserverGatewayIfIdle(observerGateway);
-    });
+    this.dsBotFeedObserver.start(observerGateway);
   }
   async releaseObserverGatewayIfIdle(gateway) {
     this.activeObserverTasks = Math.max(0, this.activeObserverTasks - 1);
@@ -106086,8 +107647,7 @@ var HostAttentionTracker = class {
   }
   /** Observe live Harness `$events` frames forwarded through an authenticated client bridge. */
   observeHarnessEventFrame(frame) {
-    if (this.closed) return;
-    this.handleHarnessEventFrame(frame);
+    this.harnessObserver.observeHarnessEventFrame(frame);
   }
   /**
    * Observe a settled `$events/result` RPC forwarded by an authenticated client bridge.
@@ -106096,44 +107656,15 @@ var HostAttentionTracker = class {
    * back on its own `$events` stream.
    */
   observeHarnessEventResult(eventId, outcomeKind) {
-    if (this.closed || eventId.length === 0) return;
-    const settles = outcomeKind === void 0 || outcomeKind === "result" || outcomeKind === "rejected" || outcomeKind === "next" && this.activeHarnessEventStreams <= 1;
-    if (!settles) return;
-    this.resolveHarnessEventId(eventId);
+    this.harnessObserver.observeHarnessEventResult(eventId, outcomeKind);
   }
   /** Track active forwarded `$events` streams across all authenticated bridges. */
   onHarnessEventStreamOpened() {
-    if (this.closed) return;
-    this.activeHarnessEventStreams += 1;
+    this.harnessObserver.onHarnessEventStreamOpened();
   }
-  /**
-   * When the last forwarded `$events` stream closes, purge `$events`-sourced
-   * transient waterfall items and `running` projections so they cannot linger as
-   * zombies if resolved while zero clients are attached. Still-pending waterfalls
-   * are re-delivered by the Gateway with the same `eventId` on reconnect, while
-   * durable `session/control` projected `userQuestions` remain tracked.
-   */
+  /** Purge `$events`-sourced transient items when the last forwarded stream closes. */
   onHarnessEventStreamClosed() {
-    if (this.closed) return;
-    this.activeHarnessEventStreams = Math.max(0, this.activeHarnessEventStreams - 1);
-    if (this.activeHarnessEventStreams > 0) return;
-    this.harnessQuestionEventToItemId.clear();
-    this.harnessTurnFailed.clear();
-    for (const key of [...this.turnStartedAt.keys()]) {
-      if (key.startsWith("harness:")) this.turnStartedAt.delete(key);
-    }
-    const staleIds = [];
-    for (const item of this.items.values()) {
-      if (item.backend !== "harness") continue;
-      if (item.status === "waiting_approval" || item.status === "running") {
-        staleIds.push(item.id);
-      } else if (item.status === "waiting_question" && !this.isProjectedHarnessQuestion(item.id)) {
-        staleIds.push(item.id);
-      }
-    }
-    for (const id7 of staleIds) {
-      this.removeItem(id7);
-    }
+    this.harnessObserver.onHarnessEventStreamClosed();
   }
   /** Create the read-only lifecycle observer passed to each `HarnessRemoteBridge`. */
   createHarnessBridgeObserver() {
@@ -106240,14 +107771,14 @@ var HostAttentionTracker = class {
     const key = sessionItemId(info.backend, info.sessionId, info.acpAdapter);
     this.rememberMeta(key, info);
     if (!this.turnStartedAt.has(key)) this.turnStartedAt.set(key, this.now());
-    this.harnessTurnFailed.delete(info.sessionId);
+    this.harnessObserver.clearHarnessTurnFailed(info.sessionId);
     const item = this.buildItem(key, { ...info, status: "running" });
     this.upsertItem(item, { mode: "debounced", silentKind: null });
   }
   onSessionCompleted(info) {
     if (this.closed) return;
     if (this.isSuppressedHarnessSession(info.backend, info.sessionId)) {
-      this.harnessTurnFailed.delete(info.sessionId);
+      this.harnessObserver.clearHarnessTurnFailed(info.sessionId);
       this.turnStartedAt.delete(sessionItemId("harness", info.sessionId));
       return;
     }
@@ -106276,12 +107807,11 @@ var HostAttentionTracker = class {
     }
     const key = sessionItemId(backend, sessionId, acpAdapter);
     this.turnStartedAt.delete(key);
-    this.harnessTurnFailed.delete(sessionId);
+    this.harnessObserver.clearHarnessTurnFailed(sessionId);
     const existing = this.items.get(key);
     if (existing !== void 0 && existing.status === "running") {
       this.removeItem(key);
     }
-    if (this.isSuppressedHarnessSession(backend, sessionId)) return;
   }
   onSessionRemoved(backend, sessionId, acpAdapter) {
     if (this.closed) return;
@@ -106289,9 +107819,7 @@ var HostAttentionTracker = class {
     this.turnStartedAt.delete(sessionKey);
     this.sessionMeta.delete(sessionKey);
     if (backend === "harness") {
-      this.harnessTurnFailed.delete(sessionId);
-      this.projectedHarnessQuestionIds.delete(sessionId);
-      this.harnessQuestionProjectionSeqs.delete(sessionId);
+      this.harnessObserver.clearHarnessSessionState(sessionId);
     }
     this.invalidateTokensForSession(backend, sessionId, acpAdapter);
     const matching = [...this.items.values()].filter((item) => item.backend === backend && item.sessionId === sessionId && (acpAdapter === void 0 || item.acpAdapter === acpAdapter));
@@ -106327,9 +107855,7 @@ var HostAttentionTracker = class {
   }
   onInteractionResolved(itemId) {
     if (this.closed) return;
-    for (const [eventId, mappedId] of this.harnessQuestionEventToItemId) {
-      if (mappedId === itemId) this.harnessQuestionEventToItemId.delete(eventId);
-    }
+    this.harnessObserver.unmapResolvedInteraction(itemId);
     this.removeItem(itemId);
   }
   onBackendCleared(backend, acpAdapter) {
@@ -106345,379 +107871,11 @@ var HostAttentionTracker = class {
   }
   // ── DS-Bot live PluginRouteBridge observation (zero idle polling) ─────────
   observeBotResponse(route, body, result) {
-    if (this.closed || route !== "api/bot" || result.status !== 200) return;
-    if (!isRecord15(result.json) || result.json.ok !== true) return;
-    const value = result.json.value;
-    if (body.endpoint === "approval-answer") {
-      const approvalId = isRecord15(body.payload) && typeof body.payload.id === "string" ? body.payload.id : void 0;
-      if (approvalId !== void 0) this.onInteractionResolved(botApprovalItemId(approvalId));
-      return;
-    }
-    if (body.endpoint === "answer-question" || body.endpoint === "dismiss-question") {
-      const botId = isRecord15(body.payload) && typeof body.payload.botId === "string" ? body.payload.botId : void 0;
-      const sessionId = (isRecord15(body.payload) && typeof body.payload.sessionId === "string" ? body.payload.sessionId : void 0) ?? (botId !== void 0 ? this.botNamesById.get(botId)?.sessionId : void 0);
-      const questionId = isRecord15(body.payload) && typeof body.payload.questionId === "string" ? body.payload.questionId : void 0;
-      if (sessionId !== void 0 && questionId !== void 0) {
-        this.onInteractionResolved(botQuestionItemId(sessionId, questionId));
-      } else if (sessionId !== void 0) {
-        const prefix = `ds-bot:question:${sessionId}:`;
-        for (const id7 of [...this.items.keys()]) {
-          if (id7.startsWith(prefix)) this.onInteractionResolved(id7);
-        }
-      }
-      return;
-    }
-    if (body.endpoint === "view-reply" || body.endpoint === "dismiss-view") {
-      const viewId = isRecord15(body.payload) && typeof body.payload.viewId === "string" ? body.payload.viewId : void 0;
-      const sessionId = isRecord15(body.payload) && typeof body.payload.sessionId === "string" ? body.payload.sessionId : void 0;
-      if (viewId !== void 0) {
-        this.onInteractionResolved(botInboxItemId("view", viewId));
-      } else if (sessionId !== void 0) {
-        for (const item of [...this.items.values()]) {
-          if (item.id.startsWith("ds-bot:inbox:view:") && item.sessionId === sessionId) {
-            this.onInteractionResolved(item.id);
-          }
-        }
-      }
-      return;
-    }
-    if (body.endpoint === "computer-app-answer") {
-      const askId = isRecord15(body.payload) ? firstNonEmptyString(body.payload.askId, body.payload.id) : void 0;
-      if (askId !== void 0) {
-        this.onInteractionResolved(botInboxItemId("computer", askId));
-      }
-      return;
-    }
-    if (body.endpoint === "learning-answer") {
-      const proposalId = isRecord15(body.payload) ? firstNonEmptyString(body.payload.id) : void 0;
-      const botId = isRecord15(body.payload) && typeof body.payload.botId === "string" ? body.payload.botId : void 0;
-      const sessionId = (isRecord15(body.payload) && typeof body.payload.sessionId === "string" ? body.payload.sessionId : void 0) ?? (botId !== void 0 ? this.botNamesById.get(botId)?.sessionId : void 0);
-      if (proposalId !== void 0) {
-        this.onInteractionResolved(botInboxItemId("learning", proposalId));
-      } else if (sessionId !== void 0) {
-        for (const item of [...this.items.values()]) {
-          if (item.id.startsWith("ds-bot:inbox:learning:") && item.sessionId === sessionId) {
-            this.onInteractionResolved(item.id);
-          }
-        }
-      }
-      return;
-    }
-    if (body.endpoint === "secret-set" || body.endpoint === "secret-allow" || body.endpoint === "secret-cancel" || body.endpoint === "mail-send-answer") {
-      const kind = body.endpoint === "mail-send-answer" ? "mail" : "secret";
-      const requestId2 = isRecord15(body.payload) ? firstNonEmptyString(body.payload.id, body.payload.requestId) : void 0;
-      const botId = isRecord15(body.payload) && typeof body.payload.botId === "string" ? body.payload.botId : void 0;
-      const sessionId = (isRecord15(body.payload) && typeof body.payload.sessionId === "string" ? body.payload.sessionId : void 0) ?? (botId !== void 0 ? this.botNamesById.get(botId)?.sessionId : void 0);
-      if (requestId2 !== void 0) {
-        this.onInteractionResolved(botInboxItemId(kind, requestId2));
-      } else if (sessionId !== void 0) {
-        for (const item of [...this.items.values()]) {
-          if (item.id.startsWith(`ds-bot:inbox:${kind}:`) && item.sessionId === sessionId) {
-            this.onInteractionResolved(item.id);
-          }
-        }
-      }
-      return;
-    }
-    if (body.endpoint === "state" && isRecord15(value)) {
-      this.observeBotState(value);
-      return;
-    }
-    if (body.endpoint === "notices") {
-      this.observeBotNotices(value);
-    }
-  }
-  observeBotState(state2) {
-    if (typeof state2.workspaceId === "string" && state2.workspaceId.length > 0) {
-      this.botWorkspaceId = state2.workspaceId;
-    }
-    const workspaceId = this.botWorkspaceId;
-    this.reconcileBotCatalog(state2, workspaceId);
-    const work = isRecord15(state2.work) ? state2.work : void 0;
-    const rawApprovals = Array.isArray(work?.approvals) ? work.approvals : Array.isArray(state2.approvals) ? state2.approvals : void 0;
-    if (rawApprovals !== void 0) {
-      this.reconcileBotApprovals(rawApprovals, workspaceId);
-    }
-    if (isRecord15(state2.questions)) {
-      this.reconcileBotQuestions(state2.questions, workspaceId);
-    }
-    if (isRecord15(state2.inbox) && Array.isArray(state2.inbox.items)) {
-      this.reconcileBotInbox(state2.inbox.items, workspaceId);
-    }
-    if (work !== void 0 && (isRecord15(work.bots) || isRecord15(work.rooms))) {
-      this.reconcileBotActiveWork(work, workspaceId);
-    }
-    this.pruneSuppressedHarnessItems();
-  }
-  resolveBotTarget(entry, fallbackIds, fallbackTitle) {
-    const room = typeof entry.roomId === "string" ? this.roomNamesById.get(entry.roomId) : void 0;
-    const taskOwner = typeof entry.sessionId === "string" ? this.taskOwnerBySessionId.get(entry.sessionId) : void 0;
-    const bot = typeof entry.botId === "string" ? this.botNamesById.get(entry.botId) : void 0;
-    const lastFallback = fallbackIds[fallbackIds.length - 1];
-    const sessionId = room?.sessionId ?? taskOwner?.sessionId ?? bot?.sessionId ?? firstNonEmptyString(...fallbackIds) ?? (typeof lastFallback === "string" ? lastFallback : "");
-    const sessionTitle = room?.name ?? taskOwner?.name ?? bot?.name ?? fallbackTitle ?? this.titleBySessionId.get(sessionId) ?? "DS-Bot";
-    return { sessionId, sessionTitle };
-  }
-  resolveStalePrefixItems(prefix, activeIds) {
-    for (const id7 of [...this.items.keys()]) {
-      if (id7.startsWith(prefix) && !activeIds.has(id7)) {
-        this.onInteractionResolved(id7);
-      }
-    }
-  }
-  registerBotTasks(botId, sessionId, name2, tasks) {
-    if (!Array.isArray(tasks)) return;
-    for (const task of tasks) {
-      if (isRecord15(task) && typeof task.sessionId === "string" && task.sessionId.length > 0) {
-        this.taskOwnerBySessionId.set(task.sessionId, { botId, sessionId, name: name2 });
-      }
-    }
-  }
-  reconcileBotCatalog(state2, workspaceId) {
-    if (Array.isArray(state2.bots)) {
-      this.botNamesById.clear();
-      this.taskOwnerBySessionId.clear();
-      for (const entry of state2.bots) {
-        if (!isRecord15(entry) || typeof entry.id !== "string" || typeof entry.sessionId !== "string") continue;
-        const name2 = typeof entry.name === "string" && entry.name.trim().length > 0 ? entry.name.trim() : entry.id;
-        this.botNamesById.set(entry.id, { name: name2, sessionId: entry.sessionId });
-        this.rememberTitle(entry.sessionId, name2);
-        this.registerBotTasks(entry.id, entry.sessionId, name2, entry.tasks);
-        this.rememberMeta(sessionItemId("ds-bot", entry.sessionId), {
-          backend: "ds-bot",
-          mode: "bot",
-          sessionId: entry.sessionId,
-          sessionTitle: name2,
-          ...workspaceId === void 0 ? {} : { workspaceId }
-        });
-      }
-    }
-    if (Array.isArray(state2.rooms)) {
-      this.roomNamesById.clear();
-      for (const entry of state2.rooms) {
-        if (!isRecord15(entry) || typeof entry.id !== "string") continue;
-        const sessionId = typeof entry.sessionId === "string" && entry.sessionId.length > 0 ? entry.sessionId : entry.id;
-        const name2 = typeof entry.name === "string" && entry.name.trim().length > 0 ? entry.name.trim() : entry.id;
-        this.roomNamesById.set(entry.id, { name: name2, sessionId });
-        this.rememberTitle(sessionId, name2);
-        this.rememberMeta(sessionItemId("ds-bot", sessionId), {
-          backend: "ds-bot",
-          mode: "bot",
-          sessionId,
-          sessionTitle: name2,
-          ...workspaceId === void 0 ? {} : { workspaceId }
-        });
-      }
-    }
-  }
-  reconcileBotApprovals(rawApprovals, workspaceId) {
-    const activeApprovalIds = /* @__PURE__ */ new Set();
-    for (const approval of rawApprovals) {
-      if (!isRecord15(approval) || typeof approval.id !== "string" || approval.id.length === 0) continue;
-      if (approval.answerable === false) continue;
-      if (isRecord15(approval.review) && approval.review.status === "reviewing") continue;
-      const { sessionId, sessionTitle } = this.resolveBotTarget(approval, [approval.sessionId, approval.botId, approval.id]);
-      const itemId = botApprovalItemId(approval.id);
-      activeApprovalIds.add(itemId);
-      const tool = typeof approval.tool === "string" ? approval.tool.trim() : "";
-      const reason = typeof approval.reason === "string" ? approval.reason.trim() : "";
-      const summary3 = [tool, reason].filter(Boolean).join(": ") || void 0;
-      this.onInteractionPending({
-        id: itemId,
-        backend: "ds-bot",
-        mode: "bot",
-        ...workspaceId === void 0 ? {} : { workspaceId },
-        sessionId,
-        sessionTitle,
-        status: "waiting_approval",
-        ...summary3 === void 0 ? {} : { summary: summary3 }
-      });
-    }
-    this.resolveStalePrefixItems("ds-bot:approval:", activeApprovalIds);
-  }
-  reconcileBotQuestions(questions, workspaceId) {
-    const activeQuestionIds = /* @__PURE__ */ new Set();
-    for (const [sessionId, rawQuestion] of Object.entries(questions)) {
-      if (!isRecord15(rawQuestion) || typeof rawQuestion.id !== "string" || rawQuestion.id.length === 0) continue;
-      const itemId = botQuestionItemId(sessionId, rawQuestion.id);
-      activeQuestionIds.add(itemId);
-      const summary3 = firstNonEmptyString(rawQuestion.question, rawQuestion.title, rawQuestion.prompt, rawQuestion.text);
-      this.onInteractionPending({
-        id: itemId,
-        backend: "ds-bot",
-        mode: "bot",
-        ...workspaceId === void 0 ? {} : { workspaceId },
-        sessionId,
-        sessionTitle: this.titleBySessionId.get(sessionId) ?? "DS-Bot",
-        status: "waiting_question",
-        ...summary3 === void 0 ? {} : { summary: summary3 }
-      });
-    }
-    this.resolveStalePrefixItems("ds-bot:question:", activeQuestionIds);
-  }
-  reconcileBotInbox(items, workspaceId) {
-    const activeInboxIds = /* @__PURE__ */ new Set();
-    for (const entry of items) {
-      if (!isRecord15(entry) || typeof entry.kind !== "string") continue;
-      const kind = entry.kind;
-      const isInboxApproval = BOT_INBOX_APPROVAL_KINDS.has(kind);
-      const isInboxQuestion = BOT_INBOX_QUESTION_KINDS.has(kind);
-      if (!isInboxApproval && !isInboxQuestion) continue;
-      const rawFromId = typeof entry.id === "string" && entry.id.startsWith(`${kind}:`) ? entry.id.slice(kind.length + 1) : entry.id;
-      const rawItemId = firstNonEmptyString(entry.ref, rawFromId, entry.callId, entry.requestId, entry.askId, entry.sessionId, entry.roomId, entry.botId);
-      if (rawItemId === void 0) continue;
-      const { sessionId, sessionTitle } = this.resolveBotTarget(
-        entry,
-        [entry.sessionId, entry.roomId, entry.botId, rawItemId],
-        firstNonEmptyString(entry.title, entry.name)
-      );
-      const summary3 = firstNonEmptyString(entry.summary, entry.reason, entry.text, entry.title);
-      const itemId = botInboxItemId(kind, rawItemId);
-      activeInboxIds.add(itemId);
-      this.onInteractionPending({
-        id: itemId,
-        backend: "ds-bot",
-        mode: "bot",
-        ...workspaceId === void 0 ? {} : { workspaceId },
-        sessionId,
-        sessionTitle,
-        status: isInboxApproval ? "waiting_approval" : "waiting_question",
-        ...summary3 === void 0 ? {} : { summary: summary3 }
-      });
-    }
-    this.resolveStalePrefixItems("ds-bot:inbox:", activeInboxIds);
-  }
-  collectActiveBotWork(entries, lookup, workspaceId, activeSessionIds) {
-    if (!isRecord15(entries)) return;
-    for (const [id7, workEntry] of Object.entries(entries)) {
-      if (!isBotWorkActive(workEntry)) continue;
-      const target3 = lookup.get(id7);
-      const sessionId = target3?.sessionId ?? id7;
-      activeSessionIds.add(sessionId);
-      this.onSessionRunning({
-        backend: "ds-bot",
-        mode: "bot",
-        ...workspaceId === void 0 ? {} : { workspaceId },
-        sessionId,
-        sessionTitle: target3?.name ?? this.titleBySessionId.get(sessionId) ?? id7
-      });
-    }
-  }
-  reconcileBotActiveWork(work, workspaceId) {
-    const activeSessionIds = /* @__PURE__ */ new Set();
-    this.collectActiveBotWork(work.bots, this.botNamesById, workspaceId, activeSessionIds);
-    this.collectActiveBotWork(work.rooms, this.roomNamesById, workspaceId, activeSessionIds);
-    for (const item of [...this.items.values()]) {
-      if (item.backend === "ds-bot" && item.status === "running" && !activeSessionIds.has(item.sessionId)) {
-        this.onSessionCompleted({
-          backend: "ds-bot",
-          mode: "bot",
-          ...item.workspaceId === void 0 ? {} : { workspaceId: item.workspaceId },
-          sessionId: item.sessionId,
-          sessionTitle: item.sessionTitle
-        });
-      }
-    }
-  }
-  /** True when the given session belongs to a DS-Bot bot/room/task. */
-  isBotOwnedSession(sessionId) {
-    if (sessionId.length === 0) return false;
-    if (this.taskOwnerBySessionId.has(sessionId)) return true;
-    for (const entry of this.botNamesById.values()) {
-      if (entry.sessionId === sessionId) return true;
-    }
-    for (const entry of this.roomNamesById.values()) {
-      if (entry.sessionId === sessionId) return true;
-    }
-    return false;
+    this.dsBotReconciler.observeBotResponse(route, body, result);
   }
   /** Harness events for bot-owned sessions never produce harness items. */
   isSuppressedHarnessSession(backend, sessionId) {
-    return backend === "harness" && this.isBotOwnedSession(sessionId);
-  }
-  /**
-   * Removes harness items for bot-owned sessions after the bot ownership map is
-   * (re)built, covering the cold-start window where a harness event arrived
-   * before the bot state was known. Running items are always dropped because the
-   * ds-bot channel is the authoritative reporter; unread completion items are
-   * only dropped when a ds-bot item for the same session already exists, so a
-   * unique completion notice is never silently swallowed.
-   */
-  pruneSuppressedHarnessItems() {
-    const dsBotSessionIds = /* @__PURE__ */ new Set();
-    for (const item of this.items.values()) {
-      if (item.backend === "ds-bot") dsBotSessionIds.add(item.sessionId);
-    }
-    for (const item of [...this.items.values()]) {
-      if (item.backend !== "harness") continue;
-      if (!this.isBotOwnedSession(item.sessionId)) continue;
-      const unread = item.status === "completed_unread" || item.status === "failed_unread";
-      if (item.status === "running" || unread && dsBotSessionIds.has(item.sessionId)) {
-        this.removeItem(item.id);
-      }
-    }
-  }
-  observeBotNotices(value) {
-    const entries = Array.isArray(value) ? value : isRecord15(value) && Array.isArray(value.notices) ? value.notices : isRecord15(value) && Array.isArray(value.items) ? value.items : [];
-    for (const entry of entries) {
-      if (!isRecord15(entry)) continue;
-      const room = typeof entry.roomId === "string" ? this.roomNamesById.get(entry.roomId) : void 0;
-      const bot = typeof entry.botId === "string" ? this.botNamesById.get(entry.botId) : void 0;
-      const sessionId = room?.sessionId ?? bot?.sessionId ?? firstNonEmptyString(entry.sessionId, entry.botId, entry.roomId, entry.id);
-      if (sessionId === void 0) continue;
-      const title = firstNonEmptyString(entry.title, entry.name, entry.botName, entry.roomName) ?? room?.name ?? bot?.name ?? this.titleBySessionId.get(sessionId) ?? "DS-Bot";
-      const summary3 = firstNonEmptyString(entry.summary, entry.message, entry.reason, entry.text);
-      const kind = typeof entry.kind === "string" ? entry.kind : typeof entry.type === "string" ? entry.type : "";
-      if (kind === "approval" || kind === "waiting_approval") {
-        const explicitId = firstNonEmptyString(entry.approvalId, entry.id);
-        if (explicitId === void 0 && [...this.items.values()].some((i) => i.id.startsWith("ds-bot:approval:") && i.sessionId === sessionId)) {
-          continue;
-        }
-        const noticeId = explicitId ?? sessionId;
-        this.onInteractionPending({
-          id: botApprovalItemId(noticeId),
-          backend: "ds-bot",
-          mode: "bot",
-          sessionId,
-          sessionTitle: title,
-          status: "waiting_approval",
-          ...summary3 === void 0 ? {} : { summary: summary3 }
-        });
-      } else if (kind === "question" || kind === "waiting_question") {
-        const explicitId = firstNonEmptyString(entry.questionId, entry.id);
-        if (explicitId === void 0 && [...this.items.values()].some((i) => i.id.startsWith(`ds-bot:question:${sessionId}:`))) {
-          continue;
-        }
-        const questionId = explicitId ?? "notice";
-        this.onInteractionPending({
-          id: botQuestionItemId(sessionId, questionId),
-          backend: "ds-bot",
-          mode: "bot",
-          sessionId,
-          sessionTitle: title,
-          status: "waiting_question",
-          ...summary3 === void 0 ? {} : { summary: summary3 }
-        });
-      } else if (kind === "blocked" || kind === "error" || kind === "failed" || kind === "turn_failed") {
-        this.onSessionCompleted({
-          backend: "ds-bot",
-          mode: "bot",
-          sessionId,
-          sessionTitle: title,
-          failed: true,
-          ...summary3 === void 0 ? {} : { summary: summary3 }
-        });
-      } else if (kind === "done" || kind === "completed" || kind === "turn_completed") {
-        this.onSessionCompleted({
-          backend: "ds-bot",
-          mode: "bot",
-          sessionId,
-          sessionTitle: title,
-          ...summary3 === void 0 ? {} : { summary: summary3 }
-        });
-      }
-    }
-    this.pruneSuppressedHarnessItems();
+    return backend === "harness" && this.dsBotReconciler.isBotOwnedSession(sessionId);
   }
   // ── Lifecycle cleanup ─────────────────────────────────────────────────────
   async close() {
@@ -106727,632 +107885,38 @@ var HostAttentionTracker = class {
       clearTimeout(this.debounceTimer);
       this.debounceTimer = void 0;
     }
-    if (this.observerRetryTimer !== void 0) {
-      clearTimeout(this.observerRetryTimer);
-      this.observerRetryTimer = void 0;
-    }
-    this.observerRetryWake?.();
-    this.observerRetryWake = void 0;
-    if (this.botObserverRetryTimer !== void 0) {
-      clearTimeout(this.botObserverRetryTimer);
-      this.botObserverRetryTimer = void 0;
-    }
-    this.botObserverRetryWake?.();
-    this.botObserverRetryWake = void 0;
-    if (this.botStateSyncTimer !== void 0) {
-      clearTimeout(this.botStateSyncTimer);
-      this.botStateSyncTimer = void 0;
-    }
-    const controller = this.observerController;
-    const iterator = this.observerIterator;
-    const task = this.observerTask;
-    const botController = this.botObserverController;
-    const botIterator = this.botObserverIterator;
-    const botTask = this.botObserverTask;
+    this.harnessObserver.cancelTimersAndWakes();
+    this.dsBotFeedObserver.cancelTimersAndWakes();
+    const harnessLifecycle = this.harnessObserver.detachLifecycle();
+    const botLifecycle = this.dsBotFeedObserver.detachLifecycle();
     const gateway = this.observerGateway;
-    this.observerController = void 0;
-    this.observerIterator = void 0;
-    this.observerTask = void 0;
-    this.botObserverController = void 0;
-    this.botObserverIterator = void 0;
-    this.botObserverTask = void 0;
     this.observerGateway = void 0;
-    controller?.abort("attention-tracker-closed");
-    botController?.abort("attention-tracker-closed");
-    await iterator?.return?.().catch(() => void 0);
-    await botIterator?.return?.().catch(() => void 0);
-    await task?.catch(() => void 0);
-    await botTask?.catch(() => void 0);
+    harnessLifecycle.controller?.abort("attention-tracker-closed");
+    botLifecycle.controller?.abort("attention-tracker-closed");
+    await harnessLifecycle.iterator?.return?.().catch(() => void 0);
+    await botLifecycle.iterator?.return?.().catch(() => void 0);
+    await harnessLifecycle.task?.catch(() => void 0);
+    await botLifecycle.task?.catch(() => void 0);
     await gateway?.dispose?.().catch(() => void 0);
     this.followers.clear();
     this.tokens.clear();
     this.items.clear();
     this.sessionMeta.clear();
     this.turnStartedAt.clear();
-    this.harnessTurnFailed.clear();
-    this.projectedHarnessQuestionIds.clear();
-    this.harnessQuestionProjectionSeqs.clear();
-    this.harnessQuestionEventToItemId.clear();
-    this.observedControlSessionIds.clear();
-    this.observedControlSessionStates.clear();
-    this.hasControlBaseline = false;
     this.criticalNotifiedIds.clear();
-    this.botNamesById.clear();
-    this.roomNamesById.clear();
-    this.titleBySessionId.clear();
-    this.taskOwnerBySessionId.clear();
-    this.botWorkspaceId = void 0;
-    this.botStateRevision = void 0;
-    this.botStateLiveKey = void 0;
-    this.botStateSyncInFlight = false;
-    this.botStateSyncPendingFull = false;
-    this.botStateSyncPendingLive = false;
-    this.activeHarnessEventStreams = 0;
-  }
-  // ── Harness passive read-only `session/control` observer ──────────────────
-  async runHarnessObserver(gateway) {
-    let attempt = 0;
-    try {
-      while (!this.closed) {
-        const controller = new AbortController();
-        this.observerController = controller;
-        let iterator;
-        let terminal = false;
-        try {
-          const stream = await gateway.open("session/control", { args: {} }, controller.signal);
-          if (this.closed || controller.signal.aborted) break;
-          iterator = stream[Symbol.asyncIterator]();
-          this.observerIterator = iterator;
-          while (!this.closed && !controller.signal.aborted) {
-            const next = await iterator.next();
-            if (next.done || this.closed || controller.signal.aborted) break;
-            if (isRecord15(next.value) && (next.value.type === "baseline" || next.value.type === "projection")) {
-              attempt = 0;
-            }
-            this.handleHarnessControlFrame(next.value);
-          }
-        } catch (error62) {
-          if (this.closed || controller.signal.aborted) break;
-          const failure4 = gateway.failure(error62);
-          this.options.logger?.debug("harness attention observer degraded", {
-            code: failure4.code,
-            attempt
-          });
-          if (TERMINAL_OBSERVER_ERROR_CODES.has(failure4.code)) {
-            terminal = true;
-          } else if (failure4.code === "gateway/service-unavailable" && attempt >= this.observerBackoffMs.length) {
-            terminal = true;
-          }
-        } finally {
-          if (this.observerIterator === iterator) this.observerIterator = void 0;
-          if (this.observerController === controller) this.observerController = void 0;
-          controller.abort();
-          await iterator?.return?.().catch(() => void 0);
-        }
-        if (this.closed || terminal) break;
-        const delayMs = this.observerBackoffMs[Math.min(attempt, this.observerBackoffMs.length - 1)] ?? 6e4;
-        attempt += 1;
-        await this.waitBackoff(delayMs);
-      }
-    } finally {
-    }
-  }
-  async runDsBotObserver(gateway) {
-    let attempt = 0;
-    while (!this.closed) {
-      const controller = new AbortController();
-      this.botObserverController = controller;
-      let iterator;
-      let terminal = false;
-      try {
-        const helloRpc = await gateway.dispatch("dsBot/call", {
-          args: { endpoint: "hello", payload: { api: [1] } }
-        }, controller.signal);
-        if (this.closed || controller.signal.aborted) break;
-        if (!isRecord15(helloRpc) || helloRpc.ok !== true) {
-          const code = isRecord15(helloRpc) && isRecord15(helloRpc.error) && typeof helloRpc.error.code === "string" ? helloRpc.error.code : void 0;
-          const retryableRpc = code === "gateway/invocation-unavailable" || code === "gateway/service-unavailable";
-          if (code === void 0 || retryableRpc && attempt >= this.observerBackoffMs.length || !retryableRpc && TERMINAL_OBSERVER_ERROR_CODES.has(code)) {
-            terminal = true;
-            break;
-          }
-          throw Object.assign(new Error("dsBot/call hello failed"), { code });
-        }
-        const helloEnvelope = unwrapDsBotEnvelope(helloRpc.value);
-        if (!isRecord15(helloEnvelope) || helloEnvelope.ok !== true || !isRecord15(helloEnvelope.value)) {
-          terminal = true;
-          break;
-        }
-        const stream = await gateway.open("dsBot/feed", { args: {} }, controller.signal);
-        if (this.closed || controller.signal.aborted) break;
-        iterator = stream[Symbol.asyncIterator]();
-        this.botObserverIterator = iterator;
-        this.scheduleBotStateSync(gateway, true);
-        while (!this.closed && !controller.signal.aborted) {
-          const next = await iterator.next();
-          if (next.done || this.closed || controller.signal.aborted) break;
-          attempt = 0;
-          this.handleDsBotFeedFrame(gateway, next.value);
-        }
-      } catch (error62) {
-        if (this.closed || controller.signal.aborted) break;
-        const failure4 = gateway.failure(error62);
-        this.options.logger?.debug("ds-bot attention feed observer degraded", {
-          code: failure4.code,
-          attempt
-        });
-        if (failure4.code === "gateway/invocation-unavailable" || failure4.code === "gateway/service-unavailable") {
-          if (attempt >= this.observerBackoffMs.length) terminal = true;
-        } else if (TERMINAL_OBSERVER_ERROR_CODES.has(failure4.code)) {
-          terminal = true;
-        }
-      } finally {
-        if (this.botObserverIterator === iterator) this.botObserverIterator = void 0;
-        if (this.botObserverController === controller) this.botObserverController = void 0;
-        controller.abort();
-        await iterator?.return?.().catch(() => void 0);
-      }
-      if (this.closed || terminal) break;
-      const delayMs = this.observerBackoffMs[Math.min(attempt, this.observerBackoffMs.length - 1)] ?? 6e4;
-      attempt += 1;
-      await this.waitBotBackoff(delayMs);
-    }
-  }
-  waitBotBackoff(delayMs) {
-    if (this.closed) return Promise.resolve();
-    return new Promise((resolve13) => {
-      const done = () => {
-        if (this.botObserverRetryTimer !== void 0) {
-          clearTimeout(this.botObserverRetryTimer);
-          this.botObserverRetryTimer = void 0;
-        }
-        if (this.botObserverRetryWake === done) {
-          this.botObserverRetryWake = void 0;
-        }
-        resolve13();
-      };
-      this.botObserverRetryWake = done;
-      this.botObserverRetryTimer = setTimeout(done, delayMs);
-      this.botObserverRetryTimer.unref?.();
-    });
-  }
-  handleDsBotFeedFrame(gateway, frame) {
-    if (!isRecord15(frame) || typeof frame.event !== "string") return;
-    const { event: event2, data: data2 } = frame;
-    if (event2 === "hello" || event2 === "state" || event2 === "revision") {
-      this.scheduleBotStateSync(gateway, true);
-      return;
-    }
-    if (event2 === "live") {
-      this.scheduleBotStateSync(gateway, false);
-      return;
-    }
-    if (event2 === "notice" && isRecord15(data2)) {
-      this.observeBotResponse(
-        "api/bot",
-        { endpoint: "notices", payload: {} },
-        { status: 200, json: { ok: true, value: { notices: [data2] } } }
-      );
-    }
-  }
-  scheduleBotStateSync(gateway, forceFull) {
-    if (this.closed) return;
-    if (forceFull) this.botStateSyncPendingFull = true;
-    else this.botStateSyncPendingLive = true;
-    if (this.botStateSyncTimer !== void 0) return;
-    this.botStateSyncTimer = setTimeout(() => {
-      this.botStateSyncTimer = void 0;
-      void this.syncBotStateFromRpc(gateway);
-    }, 150);
-    this.botStateSyncTimer.unref?.();
-  }
-  async syncBotStateFromRpc(gateway) {
-    if (this.closed || this.botStateSyncInFlight) return;
-    this.botStateSyncInFlight = true;
-    const wantFull = this.botStateSyncPendingFull || this.botStateRevision === void 0 || this.botStateLiveKey === void 0;
-    this.botStateSyncPendingFull = false;
-    this.botStateSyncPendingLive = false;
-    const payload = wantFull ? { avatars: "ref" } : { since: this.botStateRevision, live: this.botStateLiveKey, avatars: "ref" };
-    try {
-      const rpcResult = await gateway.dispatch("dsBot/call", {
-        args: { endpoint: "state", payload }
-      }, this.botObserverController?.signal ?? AbortSignal.timeout(15e3));
-      if (this.closed || !isRecord15(rpcResult) || rpcResult.ok !== true) return;
-      const envelope = unwrapDsBotEnvelope(rpcResult.value);
-      if (!isRecord15(envelope) || envelope.ok !== true || !isRecord15(envelope.value)) return;
-      if (typeof envelope.value.revision === "number") this.botStateRevision = envelope.value.revision;
-      if (typeof envelope.value.liveKey === "string") this.botStateLiveKey = envelope.value.liveKey;
-      this.observeBotResponse(
-        "api/bot",
-        { endpoint: "state", payload },
-        { status: 200, json: envelope }
-      );
-    } catch {
-    } finally {
-      this.botStateSyncInFlight = false;
-      if (!this.closed && (this.botStateSyncPendingFull || this.botStateSyncPendingLive)) {
-        this.scheduleBotStateSync(gateway, this.botStateSyncPendingFull);
-      }
-    }
-  }
-  handleHarnessControlFrame(frame) {
-    if (!isRecord15(frame) || typeof frame.type !== "string") return;
-    if (frame.type === "baseline" && isRecord15(frame.value) && isRecord15(frame.value.projections)) {
-      const nextIds = /* @__PURE__ */ new Set();
-      const sessionsWithUserQuestions = /* @__PURE__ */ new Set();
-      const baselineStates = [];
-      for (const [sessionId, block] of Object.entries(frame.value.projections)) {
-        if (sessionId.length === 0) continue;
-        nextIds.add(sessionId);
-        while (nextIds.size > MAX_TRACKED_TITLES) {
-          const oldest = nextIds.values().next().value;
-          if (oldest === void 0) break;
-          nextIds.delete(oldest);
-        }
-        if (!isRecord15(block) || !isRecord15(block.values)) continue;
-        const seq = typeof block.asOfSeq === "number" ? block.asOfSeq : void 0;
-        if (Object.hasOwn(block.values, "title")) {
-          this.applyHarnessControlProjection(sessionId, "title", block.values.title, seq);
-        }
-        if (Object.hasOwn(block.values, "userQuestions")) {
-          sessionsWithUserQuestions.add(sessionId);
-          this.applyHarnessControlProjection(sessionId, "userQuestions", block.values.userQuestions, seq);
-        }
-        if (Object.hasOwn(block.values, "status")) {
-          baselineStates.push([sessionId, "status", block.values.status]);
-        }
-        if (Object.hasOwn(block.values, "turnState")) {
-          baselineStates.push([sessionId, "turnState", block.values.turnState]);
-        }
-      }
-      for (const [sessionId, ids] of [...this.projectedHarnessQuestionIds.entries()]) {
-        if (sessionsWithUserQuestions.has(sessionId)) continue;
-        this.projectedHarnessQuestionIds.delete(sessionId);
-        for (const id7 of ids) this.onInteractionResolved(id7);
-      }
-      if (!this.hasControlBaseline) {
-        this.hasControlBaseline = true;
-        this.observedControlSessionIds.clear();
-        this.observedControlSessionStates.clear();
-        for (const id7 of nextIds) this.observedControlSessionIds.add(id7);
-        for (const [sessionId, key, value] of baselineStates) {
-          if (nextIds.has(sessionId)) {
-            this.recordControlSessionStateTransition(sessionId, key, value);
-          }
-        }
-      } else {
-        let catalogChanged = !sameStringSet(this.observedControlSessionIds, nextIds);
-        if (catalogChanged) {
-          this.observedControlSessionIds.clear();
-          for (const id7 of nextIds) this.observedControlSessionIds.add(id7);
-          for (const sessionId of [...this.observedControlSessionStates.keys()]) {
-            if (!nextIds.has(sessionId)) this.observedControlSessionStates.delete(sessionId);
-          }
-        }
-        for (const [sessionId, key, value] of baselineStates) {
-          if (nextIds.has(sessionId) && this.recordControlSessionStateTransition(sessionId, key, value)) {
-            catalogChanged = true;
-          }
-        }
-        if (catalogChanged) this.notifyHarnessSessionCatalogChanged();
-      }
-      return;
-    }
-    if (frame.type === "projection" && typeof frame.sessionId === "string" && frame.sessionId.length > 0) {
-      let catalogChanged = this.rememberControlSessionId(frame.sessionId);
-      const seq = typeof frame.seq === "number" ? frame.seq : void 0;
-      if (Array.isArray(frame.changes)) {
-        for (const change of frame.changes) {
-          if (!isRecord15(change) || typeof change.key !== "string") continue;
-          if (change.key === "title") {
-            this.applyHarnessControlProjection(frame.sessionId, "title", change.val, seq);
-          }
-          if (SESSION_CATALOG_PROJECTION_KEYS.has(change.key)) {
-            catalogChanged = true;
-          } else if ((change.key === "status" || change.key === "turnState") && this.recordControlSessionStateTransition(frame.sessionId, change.key, change.val)) {
-            catalogChanged = true;
-          }
-        }
-        for (const change of frame.changes) {
-          if (isRecord15(change) && change.key === "userQuestions") {
-            this.applyHarnessControlProjection(frame.sessionId, "userQuestions", change.val, seq);
-          }
-        }
-        if (catalogChanged) this.notifyHarnessSessionCatalogChanged();
-        return;
-      }
-      if (typeof frame.key === "string") {
-        if (SESSION_CATALOG_PROJECTION_KEYS.has(frame.key)) {
-          catalogChanged = true;
-        } else if ((frame.key === "status" || frame.key === "turnState") && this.recordControlSessionStateTransition(frame.sessionId, frame.key, frame.value)) {
-          catalogChanged = true;
-        }
-        this.applyHarnessControlProjection(frame.sessionId, frame.key, frame.value, seq);
-      }
-      if (catalogChanged) this.notifyHarnessSessionCatalogChanged();
-    }
-  }
-  rememberControlSessionId(sessionId) {
-    if (this.observedControlSessionIds.has(sessionId)) {
-      this.observedControlSessionIds.delete(sessionId);
-      this.observedControlSessionIds.add(sessionId);
-      return false;
-    }
-    this.observedControlSessionIds.add(sessionId);
-    while (this.observedControlSessionIds.size > MAX_TRACKED_TITLES) {
-      const oldest = this.observedControlSessionIds.values().next().value;
-      if (oldest === void 0) break;
-      this.observedControlSessionIds.delete(oldest);
-    }
-    return true;
-  }
-  recordControlSessionStateTransition(sessionId, key, value) {
-    const signature = controlStateSignature(value);
-    const existing = this.observedControlSessionStates.get(sessionId);
-    const previous = existing?.[key];
-    this.observedControlSessionStates.delete(sessionId);
-    this.observedControlSessionStates.set(sessionId, { ...existing, [key]: signature });
-    while (this.observedControlSessionStates.size > MAX_TRACKED_TITLES) {
-      const oldest = this.observedControlSessionStates.keys().next().value;
-      if (oldest === void 0) break;
-      this.observedControlSessionStates.delete(oldest);
-    }
-    return previous !== signature;
-  }
-  notifyHarnessSessionCatalogChanged() {
-    try {
-      this.options.onHarnessSessionCatalogChanged?.();
-    } catch {
-    }
-  }
-  applyHarnessControlProjection(sessionId, key, value, seq) {
-    if (key === "title") {
-      const sessionTitle = firstNonEmptyString(value);
-      if (sessionTitle === void 0) return;
-      this.rememberMeta(sessionItemId("harness", sessionId), {
-        backend: "harness",
-        mode: "agent",
-        sessionId,
-        sessionTitle
-      });
-      return;
-    }
-    if (key !== "userQuestions") return;
-    const previousSeq = this.harnessQuestionProjectionSeqs.get(sessionId);
-    if (seq !== void 0 && previousSeq !== void 0 && seq < previousSeq) return;
-    if (value === null || value === void 0) {
-      if (seq !== void 0) this.rememberHarnessQuestionSeq(sessionId, seq);
-      const previous2 = this.projectedHarnessQuestionIds.get(sessionId);
-      if (previous2 !== void 0) {
-        this.projectedHarnessQuestionIds.delete(sessionId);
-        for (const id7 of previous2) this.onInteractionResolved(id7);
-      }
-      return;
-    }
-    if (!isRecord15(value) || !Array.isArray(value.active)) return;
-    if ("settled" in value && value.settled !== void 0 && !Array.isArray(value.settled)) return;
-    if (seq !== void 0) this.rememberHarnessQuestionSeq(sessionId, seq);
-    const nextActiveIds = /* @__PURE__ */ new Set();
-    for (const row of value.active) {
-      if (!isRecord15(row) || typeof row.callId !== "string" || row.callId.length === 0) continue;
-      if (row.state !== "open" && row.state !== "continued") continue;
-      if (row.questions !== void 0 && !Array.isArray(row.questions)) continue;
-      const itemId = harnessProjectedQuestionItemId(sessionId, row.callId);
-      nextActiveIds.add(itemId);
-      const summary3 = extractHarnessQuestionSummary(row);
-      this.onInteractionPending({
-        id: itemId,
-        backend: "harness",
-        mode: "agent",
-        sessionId,
-        status: "waiting_question",
-        ...summary3 === void 0 ? {} : { summary: summary3 }
-      });
-    }
-    const previous = this.projectedHarnessQuestionIds.get(sessionId);
-    if (previous !== void 0) {
-      for (const prevId of previous) {
-        if (!nextActiveIds.has(prevId)) this.onInteractionResolved(prevId);
-      }
-    }
-    if (Array.isArray(value.settled)) {
-      for (const row of value.settled) {
-        if (!isRecord15(row) || typeof row.callId !== "string" || row.callId.length === 0) continue;
-        const settledId = harnessProjectedQuestionItemId(sessionId, row.callId);
-        if (!nextActiveIds.has(settledId)) this.onInteractionResolved(settledId);
-      }
-    }
-    if (nextActiveIds.size === 0) this.projectedHarnessQuestionIds.delete(sessionId);
-    else this.projectedHarnessQuestionIds.set(sessionId, nextActiveIds);
-  }
-  waitBackoff(delayMs) {
-    if (this.closed) return Promise.resolve();
-    return new Promise((resolve13) => {
-      let settled = false;
-      const done = () => {
-        if (settled) return;
-        settled = true;
-        if (this.observerRetryTimer !== void 0) {
-          clearTimeout(this.observerRetryTimer);
-          this.observerRetryTimer = void 0;
-        }
-        this.observerRetryWake = void 0;
-        resolve13();
-      };
-      this.observerRetryWake = done;
-      this.observerRetryTimer = setTimeout(done, Math.max(0, delayMs));
-      this.observerRetryTimer.unref?.();
-    });
-  }
-  handleHarnessEventFrame(frame) {
-    if (!isRecord15(frame) || typeof frame.type !== "string") return;
-    if (frame.type === "emit" && typeof frame.event === "string" && Array.isArray(frame.args)) {
-      this.handleHarnessEmit(frame.event, frame.args);
-      return;
-    }
-    if (frame.type === "waterfall" && typeof frame.eventId === "string" && typeof frame.agentId === "string" && isRecord15(frame.request)) {
-      this.handleHarnessWaterfall(frame.event, frame.eventId, frame.agentId, frame.request);
-      return;
-    }
-    if (frame.type === "cancel" && typeof frame.eventId === "string") {
-      this.resolveHarnessEventId(frame.eventId);
-    }
-  }
-  resolveHarnessEventId(eventId) {
-    this.onInteractionResolved(harnessApprovalItemId(eventId));
-    this.onInteractionResolved(harnessQuestionItemId(eventId));
-    const mappedQuestionId = this.harnessQuestionEventToItemId.get(eventId);
-    if (mappedQuestionId !== void 0) {
-      this.harnessQuestionEventToItemId.delete(eventId);
-      if (!this.isProjectedHarnessQuestion(mappedQuestionId)) {
-        this.onInteractionResolved(mappedQuestionId);
-      }
-    }
-  }
-  isProjectedHarnessQuestion(itemId) {
-    for (const ids of this.projectedHarnessQuestionIds.values()) {
-      if (ids.has(itemId)) return true;
-    }
-    return false;
-  }
-  handleHarnessEmit(event2, args) {
-    switch (event2) {
-      case "api-session/added":
-      case "api-session/updated": {
-        const raw = args[0];
-        if (!isRecord15(raw) || typeof raw.sessionId !== "string" || raw.sessionId.length === 0) return;
-        const sessionId = raw.sessionId;
-        const projections = isRecord15(raw.projections) && isRecord15(raw.projections.values) ? raw.projections.values : void 0;
-        const sessionTitle = firstNonEmptyString(projections?.title, raw.title, raw.name);
-        const workspaceId = firstNonEmptyString(raw.workspaceId);
-        const workspaceLabel = firstNonEmptyString(raw.workspaceLabel, raw.workspaceName);
-        const key = sessionItemId("harness", sessionId);
-        this.rememberMeta(key, {
-          backend: "harness",
-          mode: "agent",
-          sessionId,
-          ...sessionTitle === void 0 ? {} : { sessionTitle },
-          ...workspaceId === void 0 ? {} : { workspaceId },
-          ...workspaceLabel === void 0 ? {} : { workspaceLabel }
-        });
-        if (raw.running === true) {
-          this.onSessionRunning({
-            backend: "harness",
-            mode: "agent",
-            sessionId,
-            ...sessionTitle === void 0 ? {} : { sessionTitle },
-            ...workspaceId === void 0 ? {} : { workspaceId },
-            ...workspaceLabel === void 0 ? {} : { workspaceLabel }
-          });
-        }
-        return;
-      }
-      case "api-session/removed": {
-        const sessionId = args[0];
-        if (typeof sessionId !== "string" || sessionId.length === 0) return;
-        this.onSessionRemoved("harness", sessionId);
-        return;
-      }
-      case "api-session/status": {
-        const sessionId = args[0];
-        const running = args[1];
-        if (typeof sessionId !== "string" || sessionId.length === 0 || typeof running !== "boolean") return;
-        const key = sessionItemId("harness", sessionId);
-        if (running) {
-          this.onSessionRunning({ backend: "harness", mode: "agent", sessionId });
-        } else {
-          const wasRunning = this.turnStartedAt.has(key) || this.items.get(key)?.status === "running";
-          const failed = this.harnessTurnFailed.delete(sessionId);
-          if (!wasRunning && !failed) return;
-          if (failed && this.items.get(key)?.status === "failed_unread") {
-            this.turnStartedAt.delete(key);
-            return;
-          }
-          this.onSessionCompleted({ backend: "harness", mode: "agent", sessionId, failed });
-        }
-        return;
-      }
-      case "api-session/activity": {
-        const sessionId = args[0];
-        const updatedAt = args[1];
-        if (typeof sessionId !== "string" || sessionId.length === 0 || typeof updatedAt !== "number" || !Number.isFinite(updatedAt) || updatedAt < 0) return;
-        const key = sessionItemId("harness", sessionId);
-        const existing = this.items.get(key);
-        if (existing === void 0 || existing.status !== "running" || updatedAt <= existing.updatedAt) return;
-        this.items.set(key, { ...existing, updatedAt: Math.floor(updatedAt) });
-        return;
-      }
-      case "api-session/error": {
-        const sessionId = args[0];
-        const message = typeof args[1] === "string" ? args[1] : void 0;
-        if (typeof sessionId !== "string" || sessionId.length === 0) return;
-        this.harnessTurnFailed.add(sessionId);
-        this.onSessionCompleted({
-          backend: "harness",
-          mode: "agent",
-          sessionId,
-          failed: true,
-          ...message === void 0 ? {} : { summary: message }
-        });
-      }
-    }
-  }
-  handleHarnessWaterfall(event2, eventId, sessionId, request2) {
-    if (event2 === "approval/request") {
-      const toolName = firstNonEmptyString(request2.toolName);
-      const reason = firstNonEmptyString(request2.reason);
-      const summary3 = [toolName, reason].filter(Boolean).join(": ") || void 0;
-      this.onInteractionPending({
-        id: harnessApprovalItemId(eventId),
-        backend: "harness",
-        mode: "agent",
-        sessionId,
-        status: "waiting_approval",
-        ...summary3 === void 0 ? {} : { summary: summary3 }
-      });
-      return;
-    }
-    if (event2 === "user-questions/request") {
-      const summary3 = extractHarnessQuestionSummary(request2);
-      const wait = isRecord15(request2.wait) ? request2.wait : void 0;
-      const callId = typeof wait?.callId === "string" && wait.callId.length > 0 ? wait.callId : void 0;
-      const itemId = callId === void 0 ? harnessQuestionItemId(eventId) : harnessProjectedQuestionItemId(sessionId, callId);
-      if (callId !== void 0) {
-        this.harnessQuestionEventToItemId.delete(eventId);
-        this.harnessQuestionEventToItemId.set(eventId, itemId);
-        while (this.harnessQuestionEventToItemId.size > MAX_SESSION_METADATA_ENTRIES) {
-          const oldest = this.harnessQuestionEventToItemId.keys().next().value;
-          if (oldest === void 0) break;
-          this.harnessQuestionEventToItemId.delete(oldest);
-        }
-      }
-      this.onInteractionPending({
-        id: itemId,
-        backend: "harness",
-        mode: "agent",
-        sessionId,
-        status: "waiting_question",
-        ...summary3 === void 0 ? {} : { summary: summary3 }
-      });
-    }
+    this.harnessObserver.clearState();
+    this.dsBotReconciler.clear();
+    this.dsBotFeedObserver.clearState();
   }
   // ── Internal item/digest/token mechanics ──────────────────────────────────
-  rememberHarnessQuestionSeq(sessionId, seq) {
-    this.harnessQuestionProjectionSeqs.delete(sessionId);
-    this.harnessQuestionProjectionSeqs.set(sessionId, seq);
-    while (this.harnessQuestionProjectionSeqs.size > MAX_SESSION_METADATA_ENTRIES) {
-      const oldest = this.harnessQuestionProjectionSeqs.keys().next().value;
-      if (oldest === void 0) break;
-      this.harnessQuestionProjectionSeqs.delete(oldest);
-    }
+  updateRunningItemUpdatedAt(key, updatedAt) {
+    const existing = this.items.get(key);
+    if (existing === void 0 || existing.status !== "running" || updatedAt <= existing.updatedAt) return;
+    this.items.set(key, { ...existing, updatedAt: Math.floor(updatedAt) });
   }
-  rememberTitle(sessionId, title) {
-    this.titleBySessionId.delete(sessionId);
-    this.titleBySessionId.set(sessionId, title);
-    while (this.titleBySessionId.size > MAX_TRACKED_TITLES) {
-      const oldest = this.titleBySessionId.keys().next().value;
-      if (oldest === void 0) break;
-      this.titleBySessionId.delete(oldest);
+  deleteHarnessTurnStarted() {
+    for (const key of [...this.turnStartedAt.keys()]) {
+      if (key.startsWith("harness:")) this.turnStartedAt.delete(key);
     }
   }
   rememberMeta(key, info) {
@@ -107363,13 +107927,7 @@ var HostAttentionTracker = class {
       workspaceLabel: info.workspaceLabel ?? prev?.workspaceLabel
     };
     if (next.sessionTitle === void 0 && next.workspaceId === void 0 && next.workspaceLabel === void 0) return;
-    this.sessionMeta.delete(key);
-    this.sessionMeta.set(key, next);
-    while (this.sessionMeta.size > MAX_SESSION_METADATA_ENTRIES) {
-      const oldest = this.sessionMeta.keys().next().value;
-      if (oldest === void 0) break;
-      this.sessionMeta.delete(oldest);
-    }
+    setBoundedLru(this.sessionMeta, key, next, MAX_SESSION_METADATA_ENTRIES);
   }
   buildItem(id7, info, metaKey = id7) {
     const meta3 = this.sessionMeta.get(metaKey);
@@ -107587,107 +108145,9 @@ var HostAttentionTracker = class {
     follower.chain = next.catch(() => void 0);
   }
 };
-function sessionItemId(backend, sessionId, acpAdapter) {
-  return acpAdapter === void 0 ? truncateId(`${backend}:session:${sessionId}`, 256) : truncateId(`${backend}:${acpAdapter}:session:${sessionId}`, 256);
-}
-function codexApprovalItemId(requestHandle) {
-  return truncateId(`codex:approval:${requestHandle}`, 256);
-}
-function acpApprovalItemId(backend, requestHandle) {
-  return truncateId(`acp:${backend}:approval:${requestHandle}`, 256);
-}
-function harnessApprovalItemId(eventId) {
-  return truncateId(`harness:approval:${eventId}`, 256);
-}
-function harnessQuestionItemId(eventId) {
-  return truncateId(`harness:question:${eventId}`, 256);
-}
-function harnessProjectedQuestionItemId(sessionId, callId) {
-  return truncateId(`harness:question:${sessionId}:${callId}`, 256);
-}
-var BOT_INBOX_APPROVAL_KINDS = /* @__PURE__ */ new Set(["secret", "connector", "mail", "computer", "handoff", "learning"]);
-var BOT_INBOX_QUESTION_KINDS = /* @__PURE__ */ new Set(["view", "goal", "blocked", "model", "paused", "room-paused"]);
-function botApprovalItemId(approvalId) {
-  return truncateId(`ds-bot:approval:${approvalId}`, 256);
-}
-function botQuestionItemId(sessionId, questionId) {
-  return truncateId(`ds-bot:question:${sessionId}:${questionId}`, 256);
-}
-function botInboxItemId(kind, itemId) {
-  return truncateId(`ds-bot:inbox:${kind}:${itemId}`, 256);
-}
-function truncateText(value, maxChars) {
-  const normalized = value.replace(/\s+/g, " ").trim();
-  return normalized.length <= maxChars ? normalized : normalized.slice(0, maxChars);
-}
-function truncateId(value, maxChars) {
-  return value.length <= maxChars ? value : value.slice(0, maxChars);
-}
-function itemsEquivalent(left, right) {
-  return left.id === right.id && left.backend === right.backend && left.acpAdapter === right.acpAdapter && left.mode === right.mode && left.workspaceId === right.workspaceId && left.workspaceLabel === right.workspaceLabel && left.sessionId === right.sessionId && left.sessionTitle === right.sessionTitle && left.status === right.status && left.summary === right.summary && left.detachedExpiresAt === right.detachedExpiresAt;
-}
-function isBotWorkActive(value) {
-  if (value === true) return true;
-  if (typeof value === "number") return value > 0;
-  if (typeof value === "string") return value.trim().length > 0 && value !== "idle";
-  if (Array.isArray(value)) return value.length > 0;
-  if (isRecord15(value)) {
-    if (value.active === false || value.running === false || value.status === "idle") return false;
-    return Object.keys(value).length > 0;
-  }
-  return false;
-}
-function extractHarnessQuestionSummary(request2) {
-  if (Array.isArray(request2.questions)) {
-    for (const entry of request2.questions) {
-      if (isRecord15(entry)) {
-        const text = firstNonEmptyString(entry.question, entry.header, entry.prompt, entry.title);
-        if (text !== void 0) return text;
-      } else if (typeof entry === "string" && entry.trim().length > 0) {
-        return entry.trim();
-      }
-    }
-  }
-  return firstNonEmptyString(request2.question, request2.prompt, request2.title);
-}
-function firstNonEmptyString(...values) {
-  for (const value of values) {
-    if (typeof value === "string" && value.trim().length > 0) return value.trim();
-  }
-  return void 0;
-}
-function sameStringSet(left, right) {
-  if (left.size !== right.size) return false;
-  for (const item of left) {
-    if (!right.has(item)) return false;
-  }
-  return true;
-}
-function controlStateSignature(value) {
-  if (value === void 0) return "u";
-  if (value === null) return "n";
-  if (typeof value === "string") return `s:${value}`;
-  if (typeof value === "number" || typeof value === "boolean") return `p:${String(value)}`;
-  try {
-    const serialized = JSON.stringify(value);
-    if (typeof serialized === "string") {
-      return serialized.length <= 256 ? `j:${serialized}` : `h:${serialized.length}:${serialized.slice(0, 128)}`;
-    }
-  } catch {
-  }
-  return "o";
-}
-function isRecord15(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-function unwrapDsBotEnvelope(value) {
-  if (!isRecord15(value)) return void 0;
-  if (typeof value.ok === "boolean") return value;
-  return { ok: true, value };
-}
 
 // packages/plugin/src/codex/sanitizers.ts
-import { basename as basename5, isAbsolute as isAbsolute3 } from "node:path";
+import { basename as basename5, isAbsolute as isAbsolute4 } from "node:path";
 function parseCallEnvelope(input4) {
   if (!isRecord16(input4) || typeof input4.method !== "string" || !("params" in input4) || Object.keys(input4).some((key) => key !== "method" && key !== "params")) {
     throw new RpcError("INVALID_MESSAGE", "The Codex call envelope is invalid.");
@@ -107748,7 +108208,7 @@ function sanitizeProject(value) {
   if (!isRecord16(value) || typeof value.id !== "string" || typeof value.name !== "string") return void 0;
   const roots = Array.isArray(value.roots) ? value.roots.flatMap((root2) => {
     const path = isRecord16(root2) && typeof root2.path === "string" && root2.path.length > 0 ? root2.path : void 0;
-    return path === void 0 || !isAbsolute3(path) ? [] : [{ path }];
+    return path === void 0 || !isAbsolute4(path) ? [] : [{ path }];
   }) : [];
   if (roots.length === 0) return void 0;
   return {
@@ -108551,7 +109011,7 @@ var CodexApprovalTurnCoordinator = class {
 import { accessSync, constants as constants2, existsSync as existsSync2, readdirSync as readdirSync2, readFileSync, statSync as statSync2 } from "node:fs";
 import { access, readdir as readdir3, readFile as readFile8, stat as stat5 } from "node:fs/promises";
 import { homedir as homedir3 } from "node:os";
-import { isAbsolute as isAbsolute4, join as join9 } from "node:path";
+import { isAbsolute as isAbsolute5, join as join9 } from "node:path";
 async function codexBinaryCandidatesAsync(configured, hostPlatform = process.platform, userHome = homedir3()) {
   if (configured !== "codex") return [configured];
   if (hostPlatform === "darwin") return macOSCodexBinaryCandidatesAsync(userHome);
@@ -108589,7 +109049,7 @@ async function macOSCodexBinaryCandidatesAsync(userHome) {
 }
 async function windowsStoreCodexBinary() {
   const systemRoot = process.env.SystemRoot;
-  if (!systemRoot || !isAbsolute4(systemRoot)) return void 0;
+  if (!systemRoot || !isAbsolute5(systemRoot)) return void 0;
   const powershell = join9(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   try {
     const { stdout } = await execFileCommand(powershell, [
@@ -108599,7 +109059,7 @@ async function windowsStoreCodexBinary() {
       "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); (Get-AppxPackage -Name OpenAI.Codex | Sort-Object Version -Descending | Select-Object -First 1).InstallLocation"
     ], { windowsHide: true, timeout: 4e3, maxBuffer: 16384 });
     const root2 = stdout.trim();
-    if (!isAbsolute4(root2)) return void 0;
+    if (!isAbsolute5(root2)) return void 0;
     const binary = join9(root2, "app", "resources", "codex.exe");
     return (await stat5(binary)).isFile() ? binary : void 0;
   } catch {
@@ -110006,7 +110466,7 @@ import { open as open5 } from "node:fs/promises";
 import { spawn as spawn3 } from "node:child_process";
 import { constants as constants3 } from "node:fs";
 import { access as access2, lstat as lstat5, open as open4, realpath as realpath2, stat as stat6 } from "node:fs/promises";
-import { basename as basename6, dirname as dirname7, isAbsolute as isAbsolute5, join as join10, normalize, parse as parse3, relative, resolve as resolve4, sep as sep2 } from "node:path";
+import { basename as basename6, dirname as dirname7, isAbsolute as isAbsolute6, join as join10, normalize, parse as parse3, relative, resolve as resolve4, sep as sep2 } from "node:path";
 var EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 var ROOT_CACHE_TTL_MS = 5e3;
 var ROOT_CACHE_MAX_ENTRIES = 64;
@@ -110545,7 +111005,7 @@ var WorkspaceGitHost = class {
     if (typeof sourceRoot !== "string" || sourceRoot.length === 0) {
       throw workspaceFileFailure("WORKSPACE_UNAVAILABLE", "The session workspace is unavailable.", "authority-unavailable");
     }
-    if (!isAbsolute5(sourceRoot)) {
+    if (!isAbsolute6(sourceRoot)) {
       throw workspaceFileFailure("WORKSPACE_UNAVAILABLE", "The session workspace is unavailable.", "root-invalid");
     }
     let canonical;
@@ -111063,14 +111523,14 @@ function isNotGitRepoStderr(stderr) {
   return /not a git repository/i.test(stderr) || /must be run in a work tree/i.test(stderr) || /cannot use bare repository/i.test(stderr);
 }
 function isPathOutside(rel) {
-  return rel === ".." || rel.startsWith(`..${sep2}`) || isAbsolute5(rel);
+  return rel === ".." || rel.startsWith(`..${sep2}`) || isAbsolute6(rel);
 }
 function isAllowedWorkspaceGitPath(relPath) {
   if (!isSafeWorkspaceGitRelativePath(relPath)) return false;
   return !relPath.split("/").some((segment) => segment.toLowerCase() === ".git");
 }
 async function validateCanonicalDirectory(sourceRoot) {
-  if (!isAbsolute5(sourceRoot)) {
+  if (!isAbsolute6(sourceRoot)) {
     throw new Error("Workspace root must be absolute.");
   }
   const canonical = await realpath2(sourceRoot);
@@ -113014,14 +113474,14 @@ function formatCandidateDiffLines(candidateLines, maxBytes2, maxLines) {
 
 // packages/plugin/src/codex/workspace-authority.ts
 import { readdir as readdir4, realpath as realpath4, stat as stat7 } from "node:fs/promises";
-import { basename as basename7, isAbsolute as isAbsolute6, posix as posix3, relative as relative2, resolve as resolve5, win32 as win324 } from "node:path";
+import { basename as basename7, isAbsolute as isAbsolute7, posix as posix3, relative as relative2, resolve as resolve5, win32 as win324 } from "node:path";
 
 // packages/plugin/src/workspace-path-guard.ts
 import { realpath as realpath3 } from "node:fs/promises";
 import { homedir as osHomedir } from "node:os";
 import { posix as posix2, win32 as win323 } from "node:path";
 var INVALID_WORKSPACE_PATH_MESSAGE = "Workspace path must be an absolute, non-root directory path.";
-var DENIED_WORKSPACE_PATH_MESSAGE = "Workspace path cannot be the user home directory, DSH_HOME, or a system directory.";
+var DENIED_WORKSPACE_PATH_MESSAGE = "Workspace path cannot be the user home directory, Harness or Remote storage, or a system directory.";
 function toComparisonKey(normalized, targetPlatform) {
   return targetPlatform === "win32" || targetPlatform === "darwin" ? normalized.toLowerCase() : normalized;
 }
@@ -113149,9 +113609,11 @@ async function inspectWorkspacePath(path, options) {
     await addWithOptionalRealpath(homeExact, home, targetPlatform, realpathFn);
   }
   const dshHomeSubtree = /* @__PURE__ */ new Set();
-  const explicitDshHome = readEnv(env, "DSH_HOME");
-  if (explicitDshHome !== void 0) {
-    await addWithOptionalRealpath(dshHomeSubtree, explicitDshHome, targetPlatform, realpathFn);
+  for (const key of ["DSH_HOME", "DSH_REMOTE_STORAGE_HOME"]) {
+    const directory = readEnv(env, key);
+    if (directory !== void 0) {
+      await addWithOptionalRealpath(dshHomeSubtree, directory, targetPlatform, realpathFn);
+    }
   }
   for (const home of rawHomes) {
     const parsedHome = normalizeCandidate(home, targetPlatform);
@@ -113352,7 +113814,7 @@ var CodexWorkspaceAuthorityService = class {
   }
   async requireCodexWorkspacePath(path) {
     await assertAllowedWorkspacePath(path, CODEX_PATH_GUARD_OPTIONS);
-    if (!isAbsolute6(path)) {
+    if (!isAbsolute7(path)) {
       throw new RpcError("CODEX_PATH_NOT_ALLOWED", "The CodeX working directory is not available as a Workspace.");
     }
     let lexicalCandidate;
@@ -113382,7 +113844,7 @@ var CodexWorkspaceAuthorityService = class {
     throw new RpcError("CODEX_PATH_NOT_ALLOWED", "The CodeX working directory is not available as a Workspace.");
   }
   async requireNewCodexProjectPath(path) {
-    if (!isAbsolute6(path)) {
+    if (!isAbsolute7(path)) {
       throw new RpcError("CODEX_PATH_NOT_ALLOWED", "The CodeX project directory must be an existing absolute directory.");
     }
     try {
@@ -113475,7 +113937,7 @@ var CodexWorkspaceAuthorityService = class {
         if (cursor3 === void 0) break;
       }
     }
-    const derivedPaths = deriveCodexCwdWorkspaces(threads).map((workspace2) => workspace2.path).filter((path) => isAbsolute6(path));
+    const derivedPaths = deriveCodexCwdWorkspaces(threads).map((workspace2) => workspace2.path).filter((path) => isAbsolute7(path));
     const derivedAllowed = await Promise.all(
       derivedPaths.map((path) => isAllowedCodexWorkspacePath(path, pathCheckCache))
     );
@@ -113524,7 +113986,7 @@ var CodexWorkspaceAuthorityService = class {
   }
   async resolveCodexDirectory(path) {
     await assertAllowedWorkspacePath(path, CODEX_PATH_GUARD_OPTIONS);
-    if (!isAbsolute6(path)) {
+    if (!isAbsolute7(path)) {
       throw new RpcError("CODEX_PATH_NOT_ALLOWED", "The CodeX working directory is not available as a Workspace.");
     }
     let lexicalCandidate;
@@ -113583,7 +114045,7 @@ async function filterProjectListByWorkspaceGuard(result, pathCheckCache) {
     }
     const absoluteRoots = item.roots.flatMap((root2) => {
       const path = isRecord16(root2) && typeof root2.path === "string" && root2.path.length > 0 ? root2.path : void 0;
-      return path === void 0 || !isAbsolute6(path) ? [] : [{ path }];
+      return path === void 0 || !isAbsolute7(path) ? [] : [{ path }];
     });
     if (absoluteRoots.length === 0) return void 0;
     const allowedFlags = await Promise.all(
@@ -116345,12 +116807,12 @@ var IsolatedAcpClient = class {
 
 // packages/plugin/src/tmp-file-root.ts
 import { realpath as realpath5 } from "node:fs/promises";
-import { isAbsolute as isAbsolute7, relative as relative3, resolve as resolve6 } from "node:path";
+import { isAbsolute as isAbsolute8, relative as relative3, resolve as resolve6 } from "node:path";
 async function tmpFileRoot(path, workspaceRoot, cwd2 = workspaceRoot) {
-  if (process.platform === "win32" || !isAbsolute7(path) || path.split("/").includes("..")) return;
+  if (process.platform === "win32" || !isAbsolute8(path) || path.split("/").includes("..")) return;
   const inside = (root3) => {
     const rel = relative3(root3, path);
-    return rel !== ".." && !rel.startsWith("../") && !isAbsolute7(rel);
+    return rel !== ".." && !rel.startsWith("../") && !isAbsolute8(rel);
   };
   if (inside(workspaceRoot) || inside(cwd2)) return;
   if (!inside("/tmp") && !(process.platform === "darwin" && inside("/private/tmp"))) return;
@@ -116362,7 +116824,7 @@ async function tmpFileRoot(path, workspaceRoot, cwd2 = workspaceRoot) {
 
 // packages/plugin/src/workspace-bridge.ts
 import { realpath as realpath6, lstat as lstat6, readdir as readdir5, open as open6, stat as stat8, watch as watch2 } from "node:fs/promises";
-import { isAbsolute as isAbsolute9, join as join12, parse as parse4, relative as relative4, resolve as resolve7, sep as sep3 } from "node:path";
+import { isAbsolute as isAbsolute10, join as join12, parse as parse4, relative as relative4, resolve as resolve7, sep as sep3 } from "node:path";
 
 // packages/plugin/src/remote-terminal-controller.ts
 var import_headless = __toESM(require_xterm_headless(), 1);
@@ -116373,7 +116835,7 @@ import { execFile as execFile3, spawn as spawn4 } from "node:child_process";
 import { access as access3 } from "node:fs/promises";
 import { constants as constants5 } from "node:fs";
 import { userInfo } from "node:os";
-import { delimiter as delimiter2, isAbsolute as isAbsolute8, join as join11 } from "node:path";
+import { delimiter as delimiter2, isAbsolute as isAbsolute9, join as join11 } from "node:path";
 import { PassThrough } from "node:stream";
 function profile(path) {
   const name2 = path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1);
@@ -116383,7 +116845,7 @@ function profile(path) {
 async function localExecutable(file2, _env, signal) {
   signal?.throwIfAborted();
   const extensions = process.platform === "win32" && !/\.[^\\/]+$/.test(file2) ? (process.env.PATHEXT ?? ".EXE;.CMD;.BAT;.COM").split(";") : [""];
-  const paths = isAbsolute8(file2) ? [file2] : (process.env.PATH ?? "").split(delimiter2).filter(Boolean).map((dir) => join11(dir, file2));
+  const paths = isAbsolute9(file2) ? [file2] : (process.env.PATH ?? "").split(delimiter2).filter(Boolean).map((dir) => join11(dir, file2));
   for (const path of paths) for (const extension3 of extensions) {
     try {
       await access3(path + extension3, process.platform === "win32" ? constants5.F_OK : constants5.X_OK);
@@ -117505,12 +117967,17 @@ var WorkspaceBridge = class {
     signal.throwIfAborted();
     const directory = endpoint === "workspaceFiles/list";
     const temp = directory ? void 0 : await tmpFileRoot(path, root2);
-    const outside = temp === void 0 && ["workspaceFiles/stat", "workspaceFiles/read", "workspaceFiles/readBytes", "workspaceFiles/readAll"].includes(endpoint) && isAbsolute9(path) && !path.includes("\0") && !path.split(/[\\/]/u).includes("..") && (process.platform !== "win32" || /^[a-z]:[/\\][^:]*$/iu.test(path)) && isPathOutside2(relative4(root2, path)) && this.scope.canReadOutside?.(sessionId) === true;
+    const outside = temp === void 0 && ["workspaceFiles/stat", "workspaceFiles/read", "workspaceFiles/readBytes", "workspaceFiles/readAll"].includes(endpoint) && isAbsolute10(path) && !path.includes("\0") && !path.split(/[\\/]/u).includes("..") && (process.platform !== "win32" || /^[a-z]:[/\\][^:]*$/iu.test(path)) && isPathOutside2(relative4(root2, path)) && this.scope.canReadOutside?.(sessionId) === true;
+    const external = outside || temp !== void 0;
+    if (external) {
+      await this.assertAllowedFilePath(temp?.path ?? path, signal, true);
+    }
     const target3 = await this.safePath(temp?.root ?? (outside ? parse4(path).root : root2), temp?.path ?? path, directory);
     signal.throwIfAborted();
     if (outside && this.scope.canReadOutside?.(sessionId) !== true) {
       throw this.scopeError("WORKSPACE_PATH_DENIED", "The requested workspace path is outside the workspace.", { reason: "outside-root" });
     }
+    await this.assertAllowedFilePath(target3, signal, external);
     try {
       if (endpoint === "workspaceFiles/list") {
         const { entries, truncated } = await listWorkspaceDirectory(target3, signal, this.listOptions);
@@ -117612,6 +118079,15 @@ var WorkspaceBridge = class {
     })();
     return queue;
   }
+  async assertAllowedFilePath(candidate, signal, external) {
+    const result = await inspectWorkspacePath(candidate);
+    signal.throwIfAborted();
+    if (!result.allowed && (external || result.reason === "dsh-home")) {
+      throw this.scopeError("WORKSPACE_PATH_DENIED", "The requested workspace path is protected.", {
+        reason: result.reason ?? "protected-path"
+      });
+    }
+  }
   scopeError(code, message, details2) {
     return new RpcError(`${this.scope.domain}_${code}`, message.replaceAll("CodeX", this.scope.domain === "CODEX" ? "CodeX" : this.scope.domain), details2);
   }
@@ -117631,7 +118107,7 @@ var WorkspaceBridge = class {
     }
   }
   async safePath(root2, path, directory) {
-    const candidate = isAbsolute9(path) ? resolve7(path) : resolve7(root2, path);
+    const candidate = isAbsolute10(path) ? resolve7(path) : resolve7(root2, path);
     if (process.platform === "win32") {
       const rootDrive = parse4(root2).root.toLowerCase();
       const candDrive = parse4(candidate).root.toLowerCase();
@@ -117689,7 +118165,7 @@ var WorkspaceBridge = class {
   }
 };
 function isPathOutside2(rel) {
-  if (rel === ".." || isAbsolute9(rel)) return true;
+  if (rel === ".." || isAbsolute10(rel)) return true;
   if (process.platform === "win32") {
     return rel.startsWith("..\\") || rel.startsWith("../");
   }
@@ -117865,7 +118341,7 @@ var AcpWorkspaceTools = class {
 import { randomUUID as randomUUID19 } from "node:crypto";
 import { readdir as readdir6, realpath as realpath9, stat as stat9 } from "node:fs/promises";
 import { homedir as homedir6 } from "node:os";
-import { basename as basename9, isAbsolute as isAbsolute11, join as join17, relative as relative6, resolve as resolve9 } from "node:path";
+import { basename as basename9, isAbsolute as isAbsolute12, join as join17, relative as relative6, resolve as resolve9 } from "node:path";
 
 // packages/plugin/src/acp/adapters/claude-process.ts
 import { Buffer as Buffer8 } from "node:buffer";
@@ -120706,7 +121182,7 @@ function isRecord25(value) {
 // packages/plugin/src/acp/adapters/antigravity/transcript-loader.ts
 import { Buffer as Buffer11 } from "node:buffer";
 import { promises as fs3 } from "node:fs";
-import { isAbsolute as isAbsolute10, join as join15, relative as relative5, resolve as resolve8, sep as sep4 } from "node:path";
+import { isAbsolute as isAbsolute11, join as join15, relative as relative5, resolve as resolve8, sep as sep4 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 import { homedir as homedir5 } from "node:os";
 import { createRequire as createRequire3 } from "node:module";
@@ -121145,7 +121621,7 @@ async function discoverAntigravityWorkspaces(dbPath = join15(homedir5(), ".gemin
             try {
               const p = fileURLToPath3(u);
               const imageRelative = relative5(AGY_IMAGE_ROOT, p);
-              const imageCache = imageRelative === "" || !isAbsolute10(imageRelative) && imageRelative !== ".." && !imageRelative.startsWith(`..${sep4}`);
+              const imageCache = imageRelative === "" || !isAbsolute11(imageRelative) && imageRelative !== ".." && !imageRelative.startsWith(`..${sep4}`);
               if (!imageCache) paths.add(p);
             } catch {
             }
@@ -124421,7 +124897,7 @@ var AcpRemoteGateway = class {
     return canonical;
   }
   async requireExistingDirectory(path) {
-    if (!isAbsolute11(path)) {
+    if (!isAbsolute12(path)) {
       throw new RpcError("CURSOR_PATH_NOT_ALLOWED", "The Cursor working directory must be an absolute path.");
     }
     try {
@@ -124451,7 +124927,7 @@ var AcpRemoteGateway = class {
   async listDirectory(path) {
     const home = homedir6();
     const target3 = path.trim() === "~" || path.trim() === "" ? home : path.startsWith("~/") ? join17(home, path.slice(2)) : path;
-    const canonical = await this.requireExistingDirectory(isAbsolute11(target3) ? target3 : resolve9(target3));
+    const canonical = await this.requireExistingDirectory(isAbsolute12(target3) ? target3 : resolve9(target3));
     const names = await readdir6(canonical);
     const entries = [];
     let truncated = false;
@@ -127574,7 +128050,7 @@ var HostPairing = class {
 import { randomUUID as randomUUID23 } from "node:crypto";
 import { constants as constants8 } from "node:fs";
 import { link as link2, lstat as lstat7, open as open8, realpath as realpath10, stat as stat13, unlink as unlink2 } from "node:fs/promises";
-import { extname, isAbsolute as isAbsolute12, join as join21 } from "node:path";
+import { extname, isAbsolute as isAbsolute13, join as join21 } from "node:path";
 
 // packages/plugin/src/workspace-upload-budget.ts
 import { statfs } from "node:fs/promises";
@@ -127718,7 +128194,7 @@ var WorkspaceUploadHost = class {
     if (this.uploads.size >= 2) throw failure3("UPLOAD_LIMIT");
     const sourceRoot = await this.sessionRoot(p.sessionId);
     this.assertLive();
-    if (!sourceRoot || !isAbsolute12(sourceRoot)) throw failure3("UPLOAD_WORKSPACE_UNAVAILABLE");
+    if (!sourceRoot || !isAbsolute13(sourceRoot)) throw failure3("UPLOAD_WORKSPACE_UNAVAILABLE");
     const root2 = await realpath10(sourceRoot);
     const directory = await stat13(root2);
     if (!directory.isDirectory()) throw failure3("UPLOAD_WORKSPACE_UNAVAILABLE");
@@ -128435,7 +128911,7 @@ var TransportUpgradeHost = class {
       answerResolve = resolve13;
       answerReject = reject;
     });
-    const rtc = new RtcDataChannelTransport({
+    const rtc = new DshRtcDataChannelTransport({
       role: "responder",
       factory,
       iceServers,
@@ -129819,7 +130295,7 @@ var HostServerConnection = class {
     }
     if (this.stopped || this.tunnels.get(tunnel.connectionId) !== tunnel || tunnel.rtc !== void 0 || tunnel.channel !== void 0 || tunnel.transport !== "negotiating") return;
     if (!tunnel.preferredTransports.includes("turn")) iceServers = stunOnlyIceServers(iceServers);
-    const rtc = new RtcDataChannelTransport({
+    const rtc = new DshRtcDataChannelTransport({
       role: "responder",
       factory: this.rtcFactory,
       iceServers,
@@ -130741,19 +131217,19 @@ function closeCode(code) {
 import { randomUUID as randomUUID24 } from "node:crypto";
 import { homedir as homedir10 } from "node:os";
 import { lstat as lstat8, realpath as realpath12, stat as stat15 } from "node:fs/promises";
-import { dirname as dirname12, isAbsolute as isAbsolute14, join as join23, parse as parse6, relative as relative7, resolve as resolve12, sep as sep5 } from "node:path";
+import { dirname as dirname12, isAbsolute as isAbsolute15, join as join23, parse as parse6, relative as relative7, resolve as resolve12, sep as sep5 } from "node:path";
 
 // packages/plugin/src/remote-directory-browser.ts
 import { mkdir as mkdir8, realpath as realpath11, readdir as readdir7, stat as stat14 } from "node:fs/promises";
 import { homedir as homedir9, platform as platform2 } from "node:os";
-import { basename as basename10, dirname as dirname11, isAbsolute as isAbsolute13, join as join22, parse as parse5, resolve as resolve11 } from "node:path";
+import { basename as basename10, dirname as dirname11, isAbsolute as isAbsolute14, join as join22, parse as parse5, resolve as resolve11 } from "node:path";
 var MAX_ENTRIES = 500;
 async function ensureHostWorkspaceDirectory(path) {
   const validPath = await assertAllowedWorkspacePath(path);
   await mkdir8(validPath, { recursive: true });
 }
 async function createHostChildDirectory(parent, name2) {
-  if (typeof parent !== "string" || !isAbsolute13(parent) || parent.includes("\0") || typeof name2 !== "string" || !name2.trim() || name2 === "." || name2 === ".." || /[/\\\0]/u.test(name2) || platform2() === "win32" && (/[<>:"|?*\x00-\x1f]|[. ]$/u.test(name2) || /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/iu.test(name2))) {
+  if (typeof parent !== "string" || !isAbsolute14(parent) || parent.includes("\0") || typeof name2 !== "string" || !name2.trim() || name2 === "." || name2 === ".." || /[/\\\0]/u.test(name2) || platform2() === "win32" && (/[<>:"|?*\x00-\x1f]|[. ]$/u.test(name2) || /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/iu.test(name2))) {
     throw new RpcError("INVALID_MESSAGE", "Invalid parent path or folder name.");
   }
   try {
@@ -130769,7 +131245,7 @@ async function listRemoteDirectory(path, signal) {
   signal?.throwIfAborted();
   const home = resolve11(homedir9());
   const target3 = path === void 0 || path.trim() === "" ? home : resolve11(path);
-  if (!isAbsolute13(target3)) throw new Error("The remote directory path must be absolute.");
+  if (!isAbsolute14(target3)) throw new Error("The remote directory path must be absolute.");
   const rows = await readdir7(target3, { withFileTypes: true });
   const directories = [];
   for (const row of rows) {
@@ -132511,7 +132987,7 @@ var HarnessRemoteBridge = class {
     let path;
     try {
       path = this.attachmentHostPath(reference);
-      if (path !== void 0 && isAbsolute14(path)) {
+      if (path !== void 0 && isAbsolute15(path)) {
         const info = await lstat8(path);
         if (!info.isSymbolicLink() && info.isFile() && info.size === reference.bytes) {
           path = await realpath12(path);
@@ -132522,7 +132998,7 @@ var HarnessRemoteBridge = class {
     } catch {
       throw deny();
     }
-    if (path === void 0 || !isAbsolute14(path)) throw deny();
+    if (path === void 0 || !isAbsolute15(path)) throw deny();
     if (endpoint === "workspaceFiles/readAll" && reference.bytes > MAX_READ_BYTES2) {
       throw workspaceFileFailure("WORKSPACE_TOO_LARGE", "The requested workspace file is too large.", "too-large");
     }
@@ -132576,11 +133052,12 @@ var HarnessRemoteBridge = class {
     const inputPath = rawBaseFile ?? args.path;
     const fileRead = WORKSPACE_FILE_READ_ENDPOINTS.has(endpoint) || OFFICE_RENDER_ENDPOINTS.has(endpoint);
     let external = typeof inputPath === "string" && fileRead ? await tmpFileRoot(inputPath, sessionWorkspace.root, sessionWorkspace.cwd) : void 0;
-    if (!external && fileRead && typeof inputPath === "string" && isAbsolute14(inputPath) && (process.platform !== "win32" || /^[a-z]:[/\\][^:]*$/iu.test(inputPath)) && isPathOutside3(relative7(sessionWorkspace.root, inputPath)) && isPathOutside3(relative7(sessionWorkspace.cwd, inputPath)) && args.workspaceFileScopeId === sessionId && await this.sessionHasFullAccess(sessionId, signal)) {
+    if (!external && fileRead && typeof inputPath === "string" && isAbsolute15(inputPath) && (process.platform !== "win32" || /^[a-z]:[/\\][^:]*$/iu.test(inputPath)) && isPathOutside3(relative7(sessionWorkspace.root, inputPath)) && isPathOutside3(relative7(sessionWorkspace.cwd, inputPath)) && args.workspaceFileScopeId === sessionId && await this.sessionHasFullAccess(sessionId, signal)) {
       external = { root: parse6(inputPath).root, path: inputPath };
     }
     const root2 = external?.root ?? sessionWorkspace.root;
     const cwd2 = external?.root ?? sessionWorkspace.cwd;
+    const verify = (path, complete = false) => this.verifyWorkspacePathContainment(root2, path, endpoint, cwd2, complete, external !== void 0);
     let safeRel;
     if (rawBaseFile !== void 0) {
       const path = typeof args.path === "string" ? args.path : "";
@@ -132592,19 +133069,20 @@ var HarnessRemoteBridge = class {
       if (baseSegments.some((segment) => segment === "..")) {
         throw workspaceFileFailure("WORKSPACE_PATH_DENIED", "The requested workspace path is outside the workspace.", "outside-root");
       }
-      const safeBaseRel = await this.verifyWorkspacePathContainment(root2, external?.path ?? rawBaseFile, endpoint, cwd2);
+      const safeBaseRel = await verify(external?.path ?? rawBaseFile);
       const baseCandidate = resolve12(root2, safeBaseRel);
       const baseDir = dirname12(baseCandidate);
       const targetCandidate = resolve12(baseDir, path);
-      safeRel = await this.verifyWorkspacePathContainment(root2, targetCandidate, endpoint, cwd2, completeByteRead);
+      safeRel = await verify(targetCandidate, completeByteRead);
     } else {
       const path = typeof args.path === "string" ? args.path : ".";
       const pathSegments = process.platform === "win32" ? path.replaceAll("\\", "/").split("/") : path.split("/");
       if (pathSegments.some((segment) => segment === "..")) {
         throw workspaceFileFailure("WORKSPACE_PATH_DENIED", "The requested workspace path is outside the workspace.", "outside-root");
       }
-      safeRel = await this.verifyWorkspacePathContainment(root2, external?.path ?? path, endpoint, cwd2, completeByteRead);
+      safeRel = await verify(external?.path ?? path, completeByteRead);
     }
+    signal.throwIfAborted();
     const verifiedPath = external ? resolve12(root2, safeRel) : safeRel;
     let finalArgs = isRecord32(rootPayload.args) ? { ...rootPayload.args, path: verifiedPath } : { ...rootPayload, path: verifiedPath };
     if (isRecord32(finalArgs.options)) {
@@ -132673,10 +133151,10 @@ var HarnessRemoteBridge = class {
    * must not turn an in-root file into a denial. The boundary itself is
    * unchanged: the canonical target must stay inside the canonical root.
    */
-  async verifyWorkspacePathContainment(root2, path, endpoint, cwd2 = root2, completeByteRead = false) {
-    const supplied = isAbsolute14(path) ? resolve12(path) : resolve12(root2, path);
+  async verifyWorkspacePathContainment(root2, path, endpoint, cwd2, completeByteRead, external) {
+    const supplied = isAbsolute15(path) ? resolve12(path) : resolve12(root2, path);
     const cwdRelative = relative7(resolve12(cwd2), supplied);
-    const candidate = isAbsolute14(path) && !isPathOutside3(cwdRelative) ? resolve12(root2, cwdRelative) : supplied;
+    const candidate = isAbsolute15(path) && !isPathOutside3(cwdRelative) ? resolve12(root2, cwdRelative) : supplied;
     if (process.platform === "win32") {
       const rootDrive = parse6(root2).root.toLowerCase();
       const candDrive = parse6(candidate).root.toLowerCase();
@@ -132686,6 +133164,10 @@ var HarnessRemoteBridge = class {
     }
     if (isPathOutside3(relative7(root2, candidate))) {
       throw workspaceFileFailure("WORKSPACE_PATH_DENIED", "The requested workspace path is outside the workspace.", "outside-root");
+    }
+    const guard = await inspectWorkspacePath(candidate);
+    if (!guard.allowed && (external || guard.reason === "dsh-home")) {
+      throw workspaceFileFailure("WORKSPACE_PATH_DENIED", "The requested workspace path is protected.", "outside-root");
     }
     try {
       const rootLstat = await lstat8(root2);
@@ -132762,7 +133244,7 @@ function journalSessionId(payload) {
   return isRecord32(address2) && address2.kind === "session" && typeof address2.sessionId === "string" ? address2.sessionId : void 0;
 }
 function isPathOutside3(rel) {
-  if (rel === ".." || isAbsolute14(rel)) return true;
+  if (rel === ".." || isAbsolute15(rel)) return true;
   if (process.platform === "win32") {
     return rel.startsWith("..\\") || rel.startsWith("../");
   }

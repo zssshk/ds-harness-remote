@@ -2,6 +2,7 @@ import { tmpFileRoot } from './tmp-file-root.js'
 import { realpath, lstat, readdir, open, stat, watch } from 'node:fs/promises'
 import { isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import { RpcError } from './safe-error.js'
+import { inspectWorkspacePath } from './workspace-path-guard.js'
 import type { TypertRpcResult } from './typert-gateway-contract.js'
 import { RemoteTerminalController, RemoteTerminalState } from './remote-terminal-controller.js'
 import { pipeTerminalSpawner, type RemoteTerminalSpawner } from './remote-terminal-provider.js'
@@ -260,11 +261,16 @@ export class WorkspaceBridge {
       && (process.platform !== 'win32' || /^[a-z]:[/\\][^:]*$/iu.test(path))
       && isPathOutside(relative(root, path))
       && this.scope.canReadOutside?.(sessionId) === true
+    const external = outside || temp !== undefined
+    if (external) {
+      await this.assertAllowedFilePath(temp?.path ?? path, signal, true)
+    }
     const target = await this.safePath(temp?.root ?? (outside ? parse(path).root : root), temp?.path ?? path, directory)
     signal.throwIfAborted()
     if (outside && this.scope.canReadOutside?.(sessionId) !== true) {
       throw this.scopeError('WORKSPACE_PATH_DENIED', 'The requested workspace path is outside the workspace.', { reason: 'outside-root' })
     }
+    await this.assertAllowedFilePath(target, signal, external)
     try {
       if (endpoint === 'workspaceFiles/list') {
         const { entries, truncated } = await listWorkspaceDirectory(target, signal, this.listOptions)
@@ -363,6 +369,16 @@ export class WorkspaceBridge {
       finally { signal.removeEventListener('abort', abort); queue.end() }
     })()
     return queue
+  }
+
+  private async assertAllowedFilePath(candidate: string, signal: AbortSignal, external: boolean): Promise<void> {
+    const result = await inspectWorkspacePath(candidate)
+    signal.throwIfAborted()
+    if (!result.allowed && (external || result.reason === 'dsh-home')) {
+      throw this.scopeError('WORKSPACE_PATH_DENIED', 'The requested workspace path is protected.', {
+        reason: result.reason ?? 'protected-path',
+      })
+    }
   }
 
   private scopeError(code: string, message: string, details?: unknown): RpcError {

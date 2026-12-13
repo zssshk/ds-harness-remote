@@ -1,6 +1,6 @@
-import type { AgentAcpFrameData } from '@dsh-remote/protocol'
+import type { AgentAcpFrameData } from '@ds-harness-remote/protocol'
 import { loadAcpModels } from '../services/acp-models'
-import type { AcpStream, CodexStream, CodexTimelineState } from '@dsh-remote/client-core'
+import type { AcpStream, CodexStream, CodexTimelineState } from '@ds-harness-remote/client-core'
 import { isAcpManagedBackend, workspaceStableKey, type AcpCatalogFilterOptions, type AcpManagedBackend } from '../lib/workspace-key'
 import { strings as zhCN } from '../locales/i18n'
 import { loadAcpBackendCatalog, mergeAcpBackendCatalog } from '../services/acp-backends'
@@ -88,8 +88,6 @@ export class SessionRuntime {
   connectionGeneration = 0
   /** Rows created before this instant predate the current connection (reconcile scope). */
   connectionStartedAt = 0
-  /** Consecutive WebRTC negotiation fallbacks on the current host (relay downgrade memory). */
-  webRtcFallbackStreak = 0
   pendingMuxFrames: { generation: number; frame: MuxStreamFrame }[] = []
   muxFlushTimer: ReturnType<typeof setTimeout> | undefined
   private pendingCodexFrames: { generation: number; frame: { method: string; params: unknown } }[] = []

@@ -2,7 +2,7 @@ import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { mkdir, rename, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
-import { accountDeviceDescriptorSchema, type AccountDeviceDescriptor } from '@dsh-remote/protocol'
+import { accountDeviceDescriptorSchema, type AccountDeviceDescriptor } from '@ds-harness-remote/protocol'
 import { z } from 'zod'
 
 const TOKEN_SERIALIZE_CHUNK_SIZE = 512
@@ -383,13 +383,29 @@ export class Store {
     const now = Date.now()
     const tokens: Record<string, SavedToken> = {}
     let tokenCount = 0
+    const spent: string[] = []
+    let otherLiveChain = false
     for (const key in this.state.tokens) {
       if (!Object.hasOwn(this.state.tokens, key)) continue
       const value = this.state.tokens[key]!
       if (value.expires <= now) continue
       if (excludeDeviceId && value.deviceId === excludeDeviceId) continue
+      if (previous && value.kind === 'refresh' && value.deviceId === deviceId && value.account === account && value.expires === refreshTokenExpiresAt) {
+        if (value.used) spent.push(key)
+        else if (value !== previous.record) otherLiveChain = true
+      }
       tokens[key] = value
       tokenCount++
+    }
+    // Once the sole live refresh rotates, none of its ancestors can recover
+    // again. Legacy stores may have multiple chains with the same expiry.
+    // Compact only this candidate snapshot, before checking the global cap.
+    if (!otherLiveChain && spent.length > 0) {
+      // Keep one rejection-only digest for the prior generation's expiry error.
+      const rejected = spent.pop()!
+      tokens[rejected] = { kind: 'refresh', deviceId, account, expires: refreshTokenExpiresAt, used: true }
+      for (const key of spent) delete tokens[key]
+      tokenCount -= spent.length
     }
     if (tokenCount + 2 > 16384) throw new ApiError('RATE_LIMITED', 429)
     const accessTokenExpiresAt = now + 60 * 60_000

@@ -1,4 +1,4 @@
-import { runScenarios, scenarioName } from '../../../scripts/test-scenarios.mjs'
+import { runScenarios, scenarioName } from '../scripts/test-scenarios.mjs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   RTC_CHUNK_HEADER_BYTES,
@@ -59,6 +59,20 @@ afterEach(cleanupScenario1)
     expect(frames).toHaveLength(1)
     expect(frames[0]).toEqual(original)
     expect(codec.decode(original)).toEqual(original)
+  })
+
+  it('escapes short application messages that start with the chunk magic', async () => {
+    await runScenarios([RTC_CHUNK_MAGIC.length, RTC_CHUNK_HEADER_BYTES, RTC_CHUNK_PAYLOAD_BYTES].map(size => ({
+      name: `${size} bytes`,
+      run() {
+        const data = bytes(size)
+        data.set(RTC_CHUNK_MAGIC)
+        const [frame] = new RtcChunkCodec().encode(data)
+        expect(frame.byteLength).toBe(size + RTC_CHUNK_HEADER_BYTES)
+        expect(new RtcChunkCodec().decode(frame)).toEqual(data)
+        expect(() => new RtcChunkCodec('legacy').decode(frame)).toThrow(/metadata/)
+      },
+    })))
   })
 
   it('round-trips 1 / 16 / 48 / 64 / 128 KiB messages', () => {
@@ -302,7 +316,7 @@ afterEach(cleanupScenario1)
 const flush = () => new Promise<void>(resolve => setTimeout(resolve, 0))
 
 class FakeChannel implements RtcDataChannel {
-  readonly label = 'dsh'
+  readonly label = 'data'
   readonly ordered = true
   readyState: RtcDataChannel['readyState'] = 'connecting'
   bufferedAmount = 0
@@ -358,6 +372,26 @@ function factoryFor(pc: FakePeerConnection): RtcPeerConnectionFactory {
 }
 
 describe('RtcDataChannelTransport chunking integration', () => {
+  it('releases the peer connection when the remote channel closes first', async () => {
+    const pc = new FakePeerConnection()
+    const transport = new RtcDataChannelTransport({
+      role: 'initiator', factory: factoryFor(pc), onSignal: () => undefined,
+    })
+    const connecting = transport.connect()
+    await flush()
+    const channel = pc.channels[0]!
+    channel.open()
+    await connecting
+    let closes = 0
+    transport.onClose(() => { closes++ })
+    channel.close()
+    expect(pc.connectionState).toBe('closed')
+    expect(pc.onicecandidate).toBeNull()
+    expect(channel.onmessage).toBeNull()
+    await transport.close()
+    expect(closes).toBe(1)
+  })
+
   it('splits a 48 KiB send into multiple wire frames and reassembles the reply', async () => {
     const pc = new FakePeerConnection()
     const transport = new RtcDataChannelTransport({
@@ -385,6 +419,26 @@ describe('RtcDataChannelTransport chunking integration', () => {
     expect(received[0]).toEqual(original)
 
     await transport.close()
+  })
+
+  it('sends only the selected bytes of a Node Buffer view', async () => {
+    const pc = new FakePeerConnection()
+    const transport = new RtcDataChannelTransport({
+      role: 'initiator',
+      factory: factoryFor(pc),
+      onSignal: () => undefined,
+    })
+    const connecting = transport.connect()
+    const channel = pc.channels[0]!
+    channel.open()
+    await connecting
+    try {
+      await transport.send(Buffer.from([0, 1, 2, 3]).subarray(1, 3))
+      expect(channel.sent[0]!.byteLength).toBe(2)
+      expect(channel.sent[0]).toEqual(Uint8Array.of(1, 2))
+    } finally {
+      await transport.close()
+    }
   })
 
   it('reassembles a chunked inbound 128 KiB message into one onMessage callback', async () => {

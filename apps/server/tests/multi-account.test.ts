@@ -5,10 +5,10 @@ import { join } from 'node:path'
 import { randomUUID, scryptSync } from 'node:crypto'
 import { once } from 'node:events'
 import { WebSocket } from 'ws'
-import { createControlFrame } from '@dsh-remote/protocol'
+import { createControlFrame } from '@ds-harness-remote/protocol'
 import { generateKeyPair } from '../../../packages/crypto/src/index.js'
 import { createRemoteServer } from '../src/server.js'
-import { hash, secret } from '../src/store.js'
+import { Store, hash, secret } from '../src/store.js'
 
 // Multi-account isolation tests (fork). All data is synthetic; nothing here
 // touches a production relay or host.
@@ -65,7 +65,7 @@ async function socket(d: Awaited<ReturnType<typeof registerDevice>>) {
 }
 
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'dsh-multi-account-')) })
-afterEach(async () => { if (app) await app.close(); rmSync(dir, { recursive: true, force: true }) })
+afterEach(async () => { if (app?.server.listening) await app.close(); rmSync(dir, { recursive: true, force: true }) })
 
 describe('v1 state migration', () => {
   it('migrates the old single account, devices and tokens without a password change', async () => {
@@ -241,5 +241,40 @@ describe('admin account management', () => {
     const token = await login(owner, ownerPassword)
     const me = await request('/auth/me', 'GET', undefined, token)
     expect(me.data).toMatchObject({ account: owner, isAdmin: true })
+  })
+})
+
+describe('refresh history compaction account isolation', () => {
+  it('compacts only the rotating account chain for the same device and expiry', async () => {
+    const file = join(dir, 'state.json')
+    let store = new Store(file, owner, ownerPassword)
+    await store.createAccount(guest, guestPassword, false)
+    const keys = generateKeyPair()
+    const descriptor = { deviceId: randomUUID(), identityKey: keys.publicKey, name: 'test-client', role: 'client' as const, platform: 'linux', clientVersion: '0.6.11' }
+    const initial = await store.register(descriptor, owner)
+    const first = await store.refresh(descriptor.deviceId, initial.refreshToken)
+    const second = await store.refresh(descriptor.deviceId, first.refreshToken)
+    // Legacy/hand-edited rows: another account's spent and live refresh
+    // chains sharing this deviceId and expiry must neither block nor be
+    // compacted by the owner's rotation.
+    const guestSpent = [secret(), secret()], guestLive = secret()
+    const state = JSON.parse(readFileSync(file, 'utf8'))
+    for (const token of guestSpent) {
+      state.tokens[hash(token)] = { kind: 'refresh', deviceId: descriptor.deviceId, account: guest, expires: initial.refreshTokenExpiresAt, used: true }
+    }
+    state.tokens[hash(guestLive)] = { kind: 'refresh', deviceId: descriptor.deviceId, account: guest, expires: initial.refreshTokenExpiresAt, used: false }
+    writeFileSync(file, JSON.stringify(state))
+    store = new Store(file, owner, ownerPassword)
+    const third = await store.refresh(descriptor.deviceId, second.refreshToken)
+    const saved = JSON.parse(readFileSync(file, 'utf8'))
+    for (const token of [...guestSpent, guestLive]) {
+      expect(saved.tokens[hash(token)]).toMatchObject({ account: guest, deviceId: descriptor.deviceId })
+    }
+    const ownerSpent = [initial, first].map(pair => saved.tokens[hash(pair.refreshToken)]).filter(Boolean)
+    expect(ownerSpent).toHaveLength(1)
+    expect(ownerSpent[0]).toMatchObject({ account: owner, used: true })
+    expect(ownerSpent[0].recovery).toBeUndefined()
+    await expect(store.refresh(descriptor.deviceId, initial.refreshToken)).rejects.toThrow('AUTH_INVALID')
+    expect(await store.refresh(descriptor.deviceId, second.refreshToken)).toEqual(third)
   })
 })
