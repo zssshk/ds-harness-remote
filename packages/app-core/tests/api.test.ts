@@ -29,6 +29,43 @@ describe('Remote Server API compatibility', () => {
     ])
   })
 
+  it('uses server-selected shared origins independently of gateway numbering and validates WS and TURN together', async () => {
+    const primary = 'https://dsh.r2049.cn'
+    const route = (id: string) => ({
+      lane: 'standard', gatewayId: id, apiBaseUrl: `https://${id}.r2049.cn`, deviceWsUrl: `wss://${id}.r2049.cn/ws/v1/connect`,
+    })
+    for (const prefix of ['', 'test-']) {
+      for (let number = 1; number <= 6; number++) {
+        const id = 'gw0' + number
+        const body = { ...route(prefix + id), gatewayId: id }
+        const api = new RemoteServerApi(`https://${prefix}dsh.r2049.cn`, 'token', async () => jsonResponse(body))
+        expect(await api.discoverHostGateway('host')).toBe(body.apiBaseUrl)
+      }
+    }
+    const custom = { lane: 'standard', gatewayId: 'shard-8', apiBaseUrl: 'https://node.example.net:8443',
+      deviceWsUrl: 'wss://node.example.net:8443/ws/v1/connect' }
+    for (const base of [primary, 'https://self.example']) {
+      const api = new RemoteServerApi(base, 'token', async () => jsonResponse(custom))
+      expect(await api.discoverHostGateway('host')).toBe(custom.apiBaseUrl)
+    }
+    const valid = route('gw01')
+    await runScenarios([
+      { base: primary, body: { ...valid, gatewayId: '' } },
+      { base: primary, body: { ...valid, lane: 'pro' } },
+      { base: primary, body: { ...valid, deviceWsUrl: route('gw02').deviceWsUrl } },
+      { base: primary, body: { ...valid, apiBaseUrl: valid.apiBaseUrl + '.invalid' } },
+      { base: primary, body: { ...valid, deviceWsUrl: valid.deviceWsUrl + '?other' } },
+      { base: primary, body: { ...custom, apiBaseUrl: 'https://node.example.net:8443/path' } },
+      { base: 'https://self.example', body: { ...custom, apiBaseUrl: 'http://self.example', deviceWsUrl: 'ws://self.example/ws/v1/connect' } },
+    ].map(({ base, body }) => ({
+      name: base + ' ' + JSON.stringify(body),
+      run: async () => {
+        const api = new RemoteServerApi(base, 'token', async () => jsonResponse(body))
+        await expect(api.discoverHostGateway('host')).rejects.toMatchObject({ code: 'INVALID_MESSAGE' })
+      },
+    })))
+  })
+
   it('falls back for a missing discovery endpoint and propagates target errors', async () => {
     const base = 'https://self.example'
     const fetcher = vi.fn<typeof fetch>()

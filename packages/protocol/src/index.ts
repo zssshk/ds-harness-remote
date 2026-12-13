@@ -26,6 +26,25 @@ export { BINARY_WORKSPACE_READ_CAPABILITY } from './binary-workspace-read.js'
 import { encodeBinaryUpload, decodeBinaryUpload } from './binary-upload.js'
 export { BINARY_UPLOAD_CAPABILITY, BINARY_UPLOAD_CHUNK_BYTES } from './binary-upload.js'
 export * from './loopback.js'
+
+// A device may miss a rediscovery hint while offline. Cache hits never extend this deadline.
+export const GATEWAY_CACHE_MS = 5 * 60_000
+
+export function isGatewayOrigin(server: string, api: unknown): api is string {
+  if (typeof api !== 'string') return false
+  if (api === server) return true
+  try {
+    const url = new URL(api)
+    return url.origin === api && url.protocol === 'https:'
+  } catch { return false }
+}
+
+/** The authenticated discovery response owns the mapping. Never derive a hostname from the opaque ID. */
+export function sharedGatewayOrigin(server: string, id: unknown, api: unknown, ws: unknown): string | undefined {
+  if (typeof id !== 'string' || !id.trim() || !isGatewayOrigin(server, api)) return undefined
+  return ws === api.replace(/^http/, 'ws') + '/ws/v1/connect' ? api : undefined
+}
+
 import { parseWireJson } from './wire-json.js'
 export { parseWireJson } from './wire-json.js'
 import {
@@ -616,8 +635,33 @@ export const controlCapabilities = [
  * harness.remote.v3); advertising both is a protocol violation.
  */
 export const WORKSPACE_DOWNLOAD_CAPABILITY = 'workspace.download.binary.v1' as const
+export const WORKSPACE_OFFICE_DOWNLOAD_CAPABILITY = 'workspace.download.office.v1' as const
 export const WORKSPACE_DOWNLOAD_LARGE_CHUNK_CAPABILITY = 'workspace.download.chunk.1m.v1' as const
 export const WORKSPACE_DOWNLOAD_LARGE_CHUNK_BYTES = 1024 * 1024
+
+export const workspaceDownloadFileSchema = z.object({
+  sessionId: z.string().min(1).max(512),
+  path: z.string().min(1).max(4096).refine(path => !path.includes('\0')),
+}).strict()
+
+export const workspaceDownloadOpenSchema = workspaceDownloadFileSchema.extend({
+  chunkBytes: z.literal(WORKSPACE_DOWNLOAD_LARGE_CHUNK_BYTES).optional(),
+  office: z.enum(['officeKit', 'officeToPdf']).optional(),
+})
+
+export const workspaceOfficeMetadataSchema = z.object({
+  absolutePath: z.string().min(1),
+  version: z.string().min(1),
+  generation: z.string().min(1),
+  missingFonts: z.array(z.string().min(1).max(256)).max(32),
+})
+
+export const workspaceDownloadDescriptorSchema = z.object({
+  transferId: z.string().uuid(),
+  totalBytes: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+  chunkBytes: z.literal(WORKSPACE_DOWNLOAD_LARGE_CHUNK_BYTES).optional(),
+  office: workspaceOfficeMetadataSchema.strict().optional(),
+}).strict()
 
 export const harnessCapabilityValues = [
   'session.transfer.export.v1',
@@ -635,6 +679,7 @@ export const harnessCapabilityValues = [
   'harness.remote.transfer.v1',
   'harness.remote.stream.transfer.v1',
   WORKSPACE_DOWNLOAD_CAPABILITY,
+  WORKSPACE_OFFICE_DOWNLOAD_CAPABILITY,
   WORKSPACE_DOWNLOAD_LARGE_CHUNK_CAPABILITY,
   'workspace.read.binary.v1',
   'codex.appserver.v1',

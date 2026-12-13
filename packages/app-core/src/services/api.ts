@@ -3,9 +3,9 @@ import { connectionLog } from './connection-log'
 // equal expo.version in both apps/android/app.json and apps/ios/app.json, so
 // this stays correct for either platform without importing an app's config.
 import appPackage from '../../package.json'
-import { MAX_DEVICE_NAME_LENGTH, attentionDigestSchema, deviceTokenPairSchema, parseRtcIceServers, type AttentionDigest, type DeviceTokenPair as TokenPair } from '@ds-harness-remote/protocol'
+import { MAX_DEVICE_NAME_LENGTH, attentionDigestSchema, deviceTokenPairSchema, parseRtcIceServers, sharedGatewayOrigin, type AttentionDigest, type DeviceTokenPair as TokenPair } from '@ds-harness-remote/protocol'
 import { RemoteApiError } from '../lib/errors'
-import { normalizeServerUrl, proGateway, websocketUrl } from '../lib/server-url'
+import { gatewayLane, hostedPrefix, normalizeServerUrl, proGateway, websocketUrl } from '../lib/server-url'
 import type {
   DeviceCredentials,
   DeviceIdentity,
@@ -347,9 +347,18 @@ export class RemoteServerApi {
         ['METHOD_NOT_FOUND', 'NOT_FOUND', 'REQUEST_FAILED', 'INVALID_MESSAGE'].includes(error.code)) return this.baseUrl
       throw error
     }
-    if (isRecord(route) && route.lane === 'standard') return this.baseUrl
+    if (!isRecord(route)) invalidResponse('Host gateway')
+    if (route.lane === 'standard') {
+      if (route.gatewayId === undefined) {
+        const prefix = hostedPrefix(this.baseUrl)
+        return prefix === undefined ? this.baseUrl : `https://${prefix}dsh.r2049.cn`
+      }
+      const origin = sharedGatewayOrigin(this.baseUrl, route.gatewayId, route.apiBaseUrl, route.deviceWsUrl)
+      if (!origin) invalidResponse('Host gateway')
+      return origin
+    }
     const peer = proGateway(this.baseUrl)
-    if (!isRecord(route) || route.lane !== 'pro' || route.apiBaseUrl !== peer || route.deviceWsUrl !== websocketUrl(peer)) {
+    if (route.lane !== 'pro' || route.gatewayId !== undefined || route.apiBaseUrl !== peer || route.deviceWsUrl !== websocketUrl(peer)) {
       invalidResponse('Host gateway')
     }
     return peer
@@ -393,7 +402,7 @@ export class RemoteServerApi {
       })
     } catch (error) {
       const timedOut = error instanceof Error && error.name === 'AbortError'
-      connectionLog('http', { request, lane: origin === this.baseUrl ? 'primary' : 'pro', method: init.method ?? 'GET', reason: timedOut ? 'timeout' : 'network', durationMs: Date.now() - startedAt })
+      connectionLog('http', { request, lane: gatewayLane(this.baseUrl, origin), method: init.method ?? 'GET', reason: timedOut ? 'timeout' : 'network', durationMs: Date.now() - startedAt })
       throw new RemoteApiError(
         'CONNECTION_FAILED',
         timedOut ? 'The server request timed out.' : error instanceof Error ? error.message : 'Server request failed.',
@@ -404,7 +413,7 @@ export class RemoteServerApi {
       clearTimeout(timer)
     }
 
-    connectionLog('http', { request, lane: origin === this.baseUrl ? 'primary' : 'pro', method: init.method ?? 'GET', status: response.status, durationMs: Date.now() - startedAt })
+    connectionLog('http', { request, lane: gatewayLane(this.baseUrl, origin), method: init.method ?? 'GET', status: response.status, durationMs: Date.now() - startedAt })
     const text = await response.text()
     let body: unknown = undefined
     if (text.length > 0) {

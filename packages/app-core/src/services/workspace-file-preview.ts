@@ -1,15 +1,16 @@
-import { base64ToBytes, bytesToBase64 } from '@ds-harness-remote/protocol'
+import { base64ToBytes, bytesToBase64, workspaceUploadMaxBytes } from '@ds-harness-remote/protocol'
 import { connectionLog } from './connection-log'
 import { IMAGE_EXTENSION_TYPES, imagePreviewMetadata, matchesPreviewMime, previewThumbnail, MAX_IMAGE_DIMENSION, MAX_IMAGE_PIXELS } from './image-preview-metadata'
-import type { SessionTools, WorkspaceFileStat } from './session-tools'
+import { MAX_PDF_PREVIEW_BYTES, type SessionTools, type WorkspaceFileStat } from './session-tools'
 import { decodeUtf8Bytes } from './utf8'
 
+export type WorkspaceReader = Pick<SessionTools, 'downloads' | 'downloadLimit' | 'statFile' | 'readBytes' | 'officeGeneration' | 'renderOfficePdf'>
 export type PreviewKind = 'text' | 'image' | 'pdf' | 'office' | 'unsupported'
 
+/** Local image decoding budget. File transfers use the current connection limit. */
 export const MAX_DOWNLOAD_BYTES = 100 * 1024 * 1024
 export const MAX_PREVIEW_BYTES = 8 * 1024 * 1024
-/** PDF rendering keeps the document and decoded page data in the WebView. */
-export const MAX_PDF_PREVIEW_BYTES = 16 * 1024 * 1024
+export { MAX_PDF_PREVIEW_BYTES }
 export const PREVIEW_CHUNK_BYTES = 512 * 1024
 export const MAX_OFFICE_SOURCE_BYTES = 50 * 1024 * 1024
 export const MAX_MISSING_FONTS = 32
@@ -66,7 +67,7 @@ export function classifyWorkspaceFile(path: string): PreviewKind {
 }
 
 export async function loadWorkspaceTextPreview(
-  tools: SessionTools,
+  tools: WorkspaceReader,
   sessionId: string,
   path: string,
   signal?: AbortSignal,
@@ -94,27 +95,29 @@ export async function loadWorkspaceTextPreview(
 }
 
 export async function loadWorkspacePreview(
-  tools: SessionTools,
+  tools: WorkspaceReader,
   sessionId: string,
   path: string,
   kind: 'image' | 'pdf' | 'office',
   signal?: AbortSignal,
+  onOfficeSource?: (stat: WorkspaceFileStat) => void,
 ): Promise<WorkspacePreview> {
-  if (kind === 'office') return loadOfficePreview(tools, sessionId, path, signal)
+  if (kind === 'office') return loadOfficePreview(tools, sessionId, path, signal, onOfficeSource)
   assertActive(signal)
   const bytes = await readBoundedBytes(tools, sessionId, path,
     kind === 'pdf' ? MAX_PDF_PREVIEW_BYTES : MAX_DOWNLOAD_BYTES, signal)
-  if (kind === 'pdf') return { data: bytesToBase64(bytes), mimeType: pdfPreviewType(path, bytes), missingFonts: [] }
+  if (kind === 'pdf') return { data: encodePreview(bytes), mimeType: pdfPreviewType(path, bytes), missingFonts: [] }
   const result = await workspaceImagePreview(path, bytes)
   assertActive(signal)
   return result
 }
 
 async function loadOfficePreview(
-  tools: SessionTools,
+  tools: WorkspaceReader,
   sessionId: string,
   path: string,
   signal?: AbortSignal,
+  onOfficeSource?: (stat: WorkspaceFileStat) => void,
 ): Promise<WorkspacePreview> {
   if (!OFFICE_EXTENSIONS.has(extensionOf(path) ?? '')) {
     throw unsupported('Only known Office document types can be converted for preview.')
@@ -135,11 +138,12 @@ async function loadOfficePreview(
   const after = requireStat(await tools.statFile(sessionId, path, signal))
   if (!sameFileIdentity(before, after)) throw changed('The document changed while it was being converted.')
   assertActive(signal)
+  onOfficeSource?.(after)
   return preview
 }
 
 async function readBoundedBytes(
-  tools: SessionTools,
+  tools: WorkspaceReader,
   sessionId: string,
   path: string,
   limit: number,
@@ -155,25 +159,41 @@ async function readBoundedBytes(
 }
 
 async function readBoundedChunks(
-  tools: SessionTools,
+  tools: WorkspaceReader,
   sessionId: string,
   path: string,
   limit: number,
   write: (bytes: Uint8Array) => void | Promise<void>,
   signal?: AbortSignal,
   onProgress?: (progress: WorkspaceDownloadProgress) => void,
-): Promise<void> {
+): Promise<WorkspaceFileStat> {
   assertActive(signal)
   const before = requireStat(await tools.statFile(sessionId, path, signal))
   if (before.bytes !== undefined && before.bytes > limit) {
     throw sizeLimit('The file exceeds the preview size limit.', { bytes: before.bytes, maxBytes: limit })
   }
+  const checkNetwork = (bytes: number) => {
+    if (tools.downloadLimit && bytes > tools.downloadLimit()) {
+      throw Object.assign(new Error('File exceeds the connection limit.'), { code: 'WORKSPACE_TOO_LARGE' })
+    }
+  }
+  checkNetwork(before.bytes ?? 0)
   let total = before.bytes
   let read = 0
   let ended = false
   assertActive(signal)
   onProgress?.({ receivedBytes: read, totalBytes: total })
+  if (tools.downloads?.binary) {
+    await tools.downloads.stream({ sessionId, path, maxBytes: limit, expectedBytes: total, signal }, async (bytes, offset, totalBytes) => {
+      await write(bytes)
+      assertActive(signal)
+      read = offset + bytes.byteLength
+      onProgress?.({ receivedBytes: read, totalBytes })
+    })
+    ended = true
+  }
   while (!ended) {
+    checkNetwork(total ?? read)
     assertActive(signal)
     if (total !== undefined && total > limit) {
       throw sizeLimit('The file exceeds the preview size limit.', { bytes: total, maxBytes: limit })
@@ -192,6 +212,7 @@ async function readBoundedChunks(
     if (chunk.totalBytes !== undefined) total = chunk.totalBytes
     read += chunk.data.byteLength
     if (read > limit) throw sizeLimit('The file exceeds the preview size limit.', { bytes: read, maxBytes: limit })
+    checkNetwork(total ?? read)
     if (total !== undefined && read > total) throw changed('The file grew while it was being read.')
     if (chunk.eof && total !== undefined && read !== total) throw changed('The file changed while it was being read.')
     assertActive(signal)
@@ -204,6 +225,7 @@ async function readBoundedChunks(
   const after = requireStat(await tools.statFile(sessionId, path, signal))
   if (!sameFileIdentity(before, after)) throw changed('The file changed while it was being read.')
   assertActive(signal)
+  return { ...after, bytes: read }
 }
 
 interface ChunkExpectation {
@@ -255,7 +277,7 @@ function parseOfficeRender(value: unknown, source: WorkspaceFileStat, generation
   if (!startsWithBytes(data, PDF_MAGIC) || !containsPdfTrailer(data)) {
     throw invalid('The Host returned a converted preview that is not a complete PDF.')
   }
-  return { data: typeof value.data === 'string' ? value.data : bytesToBase64(data), mimeType: 'application/pdf', missingFonts: parseMissingFonts(value.missingFonts) }
+  return { data: typeof value.data === 'string' ? value.data : encodePreview(data), mimeType: 'application/pdf', missingFonts: parseMissingFonts(value.missingFonts) }
 }
 
 function parseMissingFonts(value: unknown): string[] {
@@ -268,7 +290,7 @@ function parseMissingFonts(value: unknown): string[] {
 
 // Keep the encoder's temporary array bounded even for a full-size download.
 // Every non-final slice must end on a Base64 triplet boundary.
-function encodeImage(bytes: Uint8Array): string {
+function encodePreview(bytes: Uint8Array): string {
   const stride = 3 * 64 * 1024
   const parts: string[] = []
   for (let offset = 0; offset < bytes.length; offset += stride) {
@@ -288,7 +310,7 @@ async function workspaceImagePreview(path: string, bytes: Uint8Array): Promise<W
   if (!mimeType || !matchesPreviewMime(metadata.mimeType, mimeType)) {
     throw unsupported('The image content does not match its file extension.')
   }
-  if (metadata.ok) return { data: encodeImage(bytes), mimeType, missingFonts: [] }
+  if (metadata.ok) return { data: encodePreview(bytes), mimeType, missingFonts: [] }
   const data = await previewThumbnail(bytes, metadata.mimeType)
   if (!data) {
     throw sizeLimit('The image exceeds the preview decoding budget.', {
@@ -300,7 +322,7 @@ async function workspaceImagePreview(path: string, bytes: Uint8Array): Promise<W
   }
   return {
     data, mimeType: 'image/jpeg', missingFonts: [],
-    originalUri: () => `data:${mimeType};base64,${encodeImage(bytes)}`,
+    originalUri: () => `data:${mimeType};base64,${encodePreview(bytes)}`,
   }
 }
 
@@ -324,7 +346,7 @@ function requireStat(value: unknown): WorkspaceFileStat {
   return { absolutePath: value.absolutePath, version: value.version, ...(bytes === undefined ? {} : { bytes }) }
 }
 
-function sameFileIdentity(before: WorkspaceFileStat, after: WorkspaceFileStat): boolean {
+export function sameFileIdentity(before: WorkspaceFileStat, after: WorkspaceFileStat): boolean {
   if (before.absolutePath !== after.absolutePath || before.version !== after.version) return false
   return before.bytes === undefined || after.bytes === undefined || before.bytes === after.bytes
 }
@@ -433,14 +455,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /** Original bytes, including Office sources; never saves the converted preview. */
 export async function loadWorkspaceDownload(
-  tools: SessionTools,
+  tools: WorkspaceReader,
   sessionId: string,
   path: string,
   write: (bytes: Uint8Array) => void | Promise<void>,
   signal?: AbortSignal,
   onProgress?: (progress: WorkspaceDownloadProgress) => void,
-): Promise<void> {
-  await readBoundedChunks(tools, sessionId, path, MAX_DOWNLOAD_BYTES, write, signal, onProgress)
+): Promise<WorkspaceFileStat> {
+  const limit = tools.downloadLimit?.() ?? workspaceUploadMaxBytes(undefined)
+  return readBoundedChunks(tools, sessionId, path, limit, write, signal, onProgress)
 }
 
 const SAFE_OPEN_MIME_TYPES: Readonly<Record<string, string>> = {

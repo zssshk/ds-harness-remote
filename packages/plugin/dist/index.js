@@ -65336,6 +65336,24 @@ function parseRtcIceServer(value) {
 }
 
 // packages/protocol/dist/index.js
+var GATEWAY_CACHE_MS = 5 * 6e4;
+function isGatewayOrigin(server, api) {
+  if (typeof api !== "string")
+    return false;
+  if (api === server)
+    return true;
+  try {
+    const url2 = new URL(api);
+    return url2.origin === api && url2.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+function sharedGatewayOrigin(server, id7, api, ws) {
+  if (typeof id7 !== "string" || !id7.trim() || !isGatewayOrigin(server, api))
+    return void 0;
+  return ws === api.replace(/^http/, "ws") + "/ws/v1/connect" ? api : void 0;
+}
 var WEBRTC_RESUME_CAPABILITY = "transport.webrtc.resume.v1";
 var RELAY_RESUME_CAPABILITY = "transport.relay.resume.v1";
 var WEBRTC_LEASE_MS = 3e5;
@@ -65571,8 +65589,29 @@ var controlCapabilities = [
   PUSH_WAKE_CAPABILITY
 ];
 var WORKSPACE_DOWNLOAD_CAPABILITY = "workspace.download.binary.v1";
+var WORKSPACE_OFFICE_DOWNLOAD_CAPABILITY = "workspace.download.office.v1";
 var WORKSPACE_DOWNLOAD_LARGE_CHUNK_CAPABILITY = "workspace.download.chunk.1m.v1";
 var WORKSPACE_DOWNLOAD_LARGE_CHUNK_BYTES = 1024 * 1024;
+var workspaceDownloadFileSchema = external_exports.object({
+  sessionId: external_exports.string().min(1).max(512),
+  path: external_exports.string().min(1).max(4096).refine((path) => !path.includes("\0"))
+}).strict();
+var workspaceDownloadOpenSchema = workspaceDownloadFileSchema.extend({
+  chunkBytes: external_exports.literal(WORKSPACE_DOWNLOAD_LARGE_CHUNK_BYTES).optional(),
+  office: external_exports.enum(["officeKit", "officeToPdf"]).optional()
+});
+var workspaceOfficeMetadataSchema = external_exports.object({
+  absolutePath: external_exports.string().min(1),
+  version: external_exports.string().min(1),
+  generation: external_exports.string().min(1),
+  missingFonts: external_exports.array(external_exports.string().min(1).max(256)).max(32)
+});
+var workspaceDownloadDescriptorSchema = external_exports.object({
+  transferId: external_exports.string().uuid(),
+  totalBytes: external_exports.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+  chunkBytes: external_exports.literal(WORKSPACE_DOWNLOAD_LARGE_CHUNK_BYTES).optional(),
+  office: workspaceOfficeMetadataSchema.strict().optional()
+}).strict();
 function selectCapabilities(offered, supported) {
   const offeredCapabilities = new Set(offered);
   return [...new Set(supported)].filter((capability) => offeredCapabilities.has(capability));
@@ -74465,12 +74504,22 @@ var ServerCredentialStore = class {
     return join(dirname(this.generationPath), "host-gateway.json");
   }
   async cachedGateway(serverUrl, deviceId) {
-    const cache = external_exports.object({ serverUrl: external_exports.string(), deviceId: external_exports.string(), lane: external_exports.enum(["standard", "pro"]), savedAt: external_exports.number() }).safeParse(await readPrivateJson(this.gatewayCachePath).catch(() => void 0));
+    const cache = external_exports.object({
+      serverUrl: external_exports.string(),
+      deviceId: external_exports.string(),
+      lane: external_exports.enum(["standard", "pro"]),
+      origin: external_exports.string().optional(),
+      savedAt: external_exports.number()
+    }).safeParse(await readPrivateJson(this.gatewayCachePath).catch(() => void 0));
     if (!cache.success || cache.data.serverUrl !== serverUrl || cache.data.deviceId !== deviceId) return void 0;
-    return cache.data.lane;
+    const { lane, origin, savedAt } = cache.data;
+    if (lane === "pro") return { lane };
+    const age = Date.now() - savedAt;
+    if (age < 0 || age >= GATEWAY_CACHE_MS || !isGatewayOrigin(serverUrl, origin)) return void 0;
+    return { lane, origin };
   }
-  async saveGateway(serverUrl, deviceId, lane) {
-    await atomicWritePrivate(this.gatewayCachePath, JSON.stringify({ serverUrl, deviceId, lane, savedAt: Date.now() }));
+  async saveGateway(serverUrl, deviceId, lane, origin) {
+    await atomicWritePrivate(this.gatewayCachePath, JSON.stringify({ serverUrl, deviceId, lane, origin, savedAt: Date.now() }));
   }
   async forgetGateway() {
     await rm(this.gatewayCachePath, { force: true });
@@ -75720,6 +75769,9 @@ defineMethod("transform", [
   "preserve"
 ], ({ inner }, isInner) => inner.toString(isInner));
 
+// packages/plugin/src/sidebar-entry.ts
+var DEFAULT_SIDEBAR_ENTRY = "compact";
+
 // packages/plugin/src/config.ts
 var DEFAULT_REMOTE_SERVER_URL = "https://dsh.r2049.cn";
 var DEFAULT_DETACHED_APPROVAL_GRACE_SEC = 300;
@@ -75834,7 +75886,7 @@ function resolveConfig(input4 = {}, env = process.env) {
     hostControl: { enabled: parsed.hostControl?.enabled ?? true },
     terminal: { enabled: parsed.terminal?.enabled ?? (env.DSH_REMOTE_TERMINAL_ENABLED === void 0 || env.DSH_REMOTE_TERMINAL_ENABLED === "true") },
     remoteTools: { enabled: parsed.remoteTools?.enabled ?? true },
-    sidebar: { entry: parsed.sidebar?.entry === "compact" ? "compact" : "standard" },
+    sidebar: { entry: parsed.sidebar?.entry ?? DEFAULT_SIDEBAR_ENTRY },
     loopback: { ports: [...new Set(parsed.loopback?.ports ?? [])] },
     forceRelay: parsed.forceRelay ?? false,
     detachedApprovalGraceSec: clampDetachedApprovalGraceSec(parsed.detachedApprovalGraceSec),
@@ -76454,30 +76506,38 @@ var HostServerApi = class {
   async discoverHostGateway(identity3) {
     this.bindIdentity(identity3);
     const cached2 = await this.store.cachedGateway(this.baseUrl, identity3.deviceId);
-    if (cached2 !== void 0) return cached2 === "pro" ? this.proGatewayBaseUrl : void 0;
-    const lane = await this.discoverGatewayLane("/api/v1/routing/host") ?? "standard";
-    await this.store.saveGateway(this.baseUrl, identity3.deviceId, lane).catch(() => void 0);
-    return lane === "pro" ? this.proGatewayBaseUrl : void 0;
+    if (cached2?.lane === "pro") return this.proGatewayBaseUrl;
+    if (cached2?.origin) return cached2.origin === this.baseUrl ? void 0 : cached2.origin;
+    const route = await this.discoverGateway("/api/v1/routing/host");
+    if (route) {
+      await this.store.saveGateway(this.baseUrl, identity3.deviceId, route.lane, route.origin ?? this.baseUrl).catch(() => void 0);
+    }
+    return route?.origin;
   }
   get proGatewayBaseUrl() {
     if (this.baseUrl === "https://test-dsh.r2049.cn") return "https://test-pro.r2049.cn";
     if (this.baseUrl === "https://dsh.r2049.cn") return "https://pro.r2049.cn";
     return this.baseUrl;
   }
-  async discoverGatewayLane(path, signal) {
+  async discoverGateway(path, signal) {
     let route;
     try {
-      route = await this.request(path, { redirect: "error", cache: "no-store", signal });
+      const headers = path === "/api/v1/routing/host" ? { "X-DSH-Shared-Gateway": "1" } : void 0;
+      route = await this.request(path, { redirect: "error", cache: "no-store", signal, headers });
     } catch (error62) {
       if (error62 instanceof ServerApiError && error62.status === 404 && (["METHOD_NOT_FOUND", "NOT_FOUND", "REQUEST_FAILED"].includes(error62.code) || error62.reason === "invalid_json" || error62.reason === "invalid_error_envelope")) return void 0;
       throw error62;
     }
-    if (route?.lane === "standard") return "standard";
-    const peer = this.proGatewayBaseUrl;
-    if (route?.lane !== "pro" || route.apiBaseUrl !== peer || route.deviceWsUrl !== peer.replace(/^http/, "ws") + "/ws/v1/connect") {
+    if (route?.lane === "standard") {
+      if (route.gatewayId === void 0) return { lane: "standard" };
+      const origin2 = sharedGatewayOrigin(this.baseUrl, route.gatewayId, route.apiBaseUrl, route.deviceWsUrl);
+      if (origin2) return { lane: "standard", origin: origin2 };
+    }
+    const origin = this.proGatewayBaseUrl;
+    if (route?.lane !== "pro" || route.gatewayId !== void 0 || route.apiBaseUrl !== origin || route.deviceWsUrl !== origin.replace(/^http/, "ws") + "/ws/v1/connect") {
       throw new ServerApiError("INVALID_MESSAGE", "Unexpected Host gateway endpoint.", false);
     }
-    return "pro";
+    return { lane: "pro", origin };
   }
   forgetHostGateway() {
     return this.store.forgetGateway();
@@ -76685,14 +76745,31 @@ var ClientServerApi = class extends HostServerApi {
   constructor(serverUrl, store, fetchImplementation = fetch, httpServerAllowlist = []) {
     super(serverUrl, store, fetchImplementation, "client", httpServerAllowlist);
   }
+  peerRoutes = /* @__PURE__ */ new Map();
+  resetCachedCredentials() {
+    this.peerRoutes.clear();
+    super.resetCachedCredentials();
+  }
+  forgetPeerGateway(hostId, origin) {
+    if (this.peerRoutes.get(hostId)?.origin === origin) this.peerRoutes.delete(hostId);
+  }
   async discoverPeerGateway(hostId, signal) {
-    const lane = await this.discoverGatewayLane("/api/v1/routing/hosts/" + encodeURIComponent(hostId), signal);
-    if (lane === "pro") return this.proGatewayBaseUrl;
-    if (lane === "standard") {
-      if (this.baseUrl === "https://test-pro.r2049.cn") return "https://test-dsh.r2049.cn";
-      if (this.baseUrl === "https://pro.r2049.cn") return "https://dsh.r2049.cn";
+    signal?.throwIfAborted();
+    const identity3 = this.requireIdentity();
+    const cached2 = this.peerRoutes.get(hostId);
+    const now = Date.now();
+    if (cached2 && now >= cached2.savedAt && now - cached2.savedAt < GATEWAY_CACHE_MS) return cached2.origin;
+    this.peerRoutes.delete(hostId);
+    const route = await this.discoverGateway("/api/v1/routing/hosts/" + encodeURIComponent(hostId), signal);
+    signal?.throwIfAborted();
+    if (!route) return this.baseUrl;
+    let origin = route.origin ?? this.baseUrl;
+    if (!route.origin && route.lane === "standard") {
+      if (this.baseUrl === "https://test-pro.r2049.cn") origin = "https://test-dsh.r2049.cn";
+      if (this.baseUrl === "https://pro.r2049.cn") origin = "https://dsh.r2049.cn";
     }
-    return this.baseUrl;
+    if (this.requireIdentity().deviceId === identity3.deviceId) this.peerRoutes.set(hostId, { origin, savedAt: now });
+    return origin;
   }
 };
 var ServerApiError = class extends SafeCodedError {
@@ -80024,11 +80101,13 @@ function iceServersForAttempt(attempt, iceServers) {
 
 // packages/plugin/src/workspace-download-peer.ts
 import { randomUUID as randomUUID2 } from "node:crypto";
-var workspaceDownloadFileSchema = external_exports.object({
-  sessionId: external_exports.string().min(1).max(512),
-  path: external_exports.string().min(1).max(4096).refine((path) => !path.includes("\0"))
-}).strict();
-var openRequest = workspaceDownloadFileSchema.extend({ chunkBytes: external_exports.literal(WORKSPACE_DOWNLOAD_LARGE_CHUNK_BYTES).optional() });
+var officeResult = workspaceOfficeMetadataSchema.extend({
+  offset: external_exports.literal(0),
+  eof: external_exports.literal(true),
+  bytes: external_exports.number().int().positive().optional(),
+  data: external_exports.instanceof(Uint8Array),
+  missingFonts: external_exports.array(external_exports.string().min(1).max(256)).transform((fonts) => fonts.slice(0, 32))
+});
 var transferId = external_exports.string().uuid();
 var chunkRequest = external_exports.object({ transferId, index: external_exports.number().int().nonnegative() }).strict();
 var closeRequest = external_exports.object({ transferId }).strict();
@@ -80043,16 +80122,17 @@ var fileChunk = fileIdentity.extend({
   eof: external_exports.boolean()
 });
 var WorkspaceDownloadPeer = class {
-  constructor(read, limit) {
+  constructor(read, limit, render) {
     this.read = read;
     this.limit = limit;
+    this.render = render;
   }
   active = /* @__PURE__ */ new Map();
   opening = 0;
   closed = false;
   async open(input4) {
     if (this.closed) throw new RpcError("TRANSPORT_CLOSED", "The download connection is closed.");
-    const { sessionId, path, chunkBytes: chunkBytes2 } = openRequest.parse(input4);
+    const { sessionId, path, chunkBytes: chunkBytes2, office } = workspaceDownloadOpenSchema.parse(input4);
     this.prune();
     if (this.opening + this.active.size >= MAX_ACTIVE_TRANSFERS_PER_DIRECTION) {
       throw new RpcError("RATE_LIMITED", "Too many workspace downloads are active.");
@@ -80061,11 +80141,37 @@ var WorkspaceDownloadPeer = class {
     this.opening += 1;
     try {
       const file2 = fileIdentity.parse(unwrap(await this.read("stat", args)));
-      this.checkSize(file2.bytes);
+      let pdf;
+      let metadata;
+      if (office) {
+        if (!this.render) throw new RpcError("FEATURE_NOT_SUPPORTED", "Office conversion is unavailable.");
+        if (this.closed) throw new RpcError("TRANSPORT_CLOSED", "The download connection is closed.");
+        const result = officeResult.parse(unwrap(await this.render(office, args)));
+        if (file2.absolutePath !== result.absolutePath || file2.version !== result.version) throw changedFile();
+        pdf = result.data;
+        if (!pdf.byteLength || result.bytes !== void 0 && result.bytes !== pdf.byteLength) {
+          throw new RpcError("INVALID_MESSAGE", "Invalid converted document length.");
+        }
+        metadata = workspaceOfficeMetadataSchema.parse(result);
+      }
+      const totalBytes = pdf?.byteLength ?? file2.bytes;
+      this.checkSize(totalBytes);
       if (this.closed) throw new RpcError("TRANSPORT_CLOSED", "The download connection is closed.");
       const transferId2 = randomUUID2();
-      if (file2.bytes > 0) this.active.set(transferId2, { args, file: file2, index: 0, chunkBytes: chunkBytes2 ?? HARNESS_API_TRANSFER_CHUNK_BYTES, touchedAt: Date.now(), reading: false });
-      return { transferId: transferId2, totalBytes: file2.bytes, ...chunkBytes2 === void 0 ? {} : { chunkBytes: chunkBytes2 } };
+      if (totalBytes > 0) {
+        const download = {
+          args,
+          file: file2,
+          pdf,
+          index: 0,
+          chunkBytes: chunkBytes2 ?? HARNESS_API_TRANSFER_CHUNK_BYTES,
+          touchedAt: Date.now(),
+          reading: false
+        };
+        this.active.set(transferId2, download);
+        if (pdf) download.timer = setTimeout(() => this.release(transferId2), TRANSFER_IDLE_MS).unref();
+      }
+      return { transferId: transferId2, totalBytes, ...chunkBytes2 === void 0 ? {} : { chunkBytes: chunkBytes2 }, ...metadata && { office: metadata } };
     } finally {
       this.opening -= 1;
     }
@@ -80078,37 +80184,49 @@ var WorkspaceDownloadPeer = class {
     if (download.reading) throw new RpcError("RATE_LIMITED", "A workspace download chunk is already pending.");
     download.reading = true;
     try {
-      this.checkSize(download.file.bytes);
+      const total = download.pdf?.byteLength ?? download.file.bytes;
+      this.checkSize(total);
       if (index !== download.index) throw new RpcError("INVALID_MESSAGE", "Unexpected workspace download chunk index.");
       const offset2 = index * download.chunkBytes;
-      const length = Math.min(download.chunkBytes, download.file.bytes - offset2);
-      const chunk = fileChunk.parse(unwrap(await this.read("readBytes", { ...download.args, range: { offset: offset2, length } })));
-      const last = offset2 + length === download.file.bytes;
-      if (!sameFile(download.file, chunk) || chunk.offset !== offset2 || chunk.data.byteLength !== length || chunk.eof !== last) {
+      const length = Math.min(download.chunkBytes, total - offset2);
+      const last = offset2 + length === total;
+      let data2;
+      if (download.pdf) {
+        data2 = download.pdf.subarray(offset2, offset2 + length);
+      } else {
+        const chunk = fileChunk.parse(unwrap(await this.read("readBytes", { ...download.args, range: { offset: offset2, length } })));
+        if (!sameFile(download.file, chunk) || chunk.offset !== offset2 || chunk.data.byteLength !== length || chunk.eof !== last) {
+          throw changedFile();
+        }
+        data2 = chunk.data;
+      }
+      if ((download.pdf || last) && !sameFile(download.file, fileIdentity.parse(unwrap(await this.read("stat", download.args))))) {
         throw changedFile();
       }
-      if (last && !sameFile(download.file, fileIdentity.parse(unwrap(await this.read("stat", download.args))))) {
-        throw changedFile();
-      }
-      this.checkSize(download.file.bytes);
+      this.checkSize(total);
       if (this.active.get(transferId2) !== download) throw new RpcError("TRANSFER_NOT_FOUND", "The workspace download was closed.");
       download.index += 1;
       download.touchedAt = Date.now();
-      if (last) this.active.delete(transferId2);
-      return { kind: "workspace.binary.chunk", transferId: transferId2, index, data: chunk.data };
+      if (last) this.release(transferId2);
+      else download.timer?.refresh();
+      return { kind: "workspace.binary.chunk", transferId: transferId2, index, data: data2 };
     } catch (error62) {
-      this.active.delete(transferId2);
+      this.release(transferId2);
       throw error62;
     } finally {
       download.reading = false;
     }
   }
   close(input4) {
-    return { closed: this.active.delete(closeRequest.parse(input4).transferId) };
+    return { closed: this.release(closeRequest.parse(input4).transferId) };
   }
   closeAll() {
     this.closed = true;
-    this.active.clear();
+    for (const id7 of this.active.keys()) this.release(id7);
+  }
+  release(id7) {
+    clearTimeout(this.active.get(id7)?.timer);
+    return this.active.delete(id7);
   }
   checkSize(bytes) {
     if (bytes > this.limit()) {
@@ -80118,7 +80236,7 @@ var WorkspaceDownloadPeer = class {
   prune() {
     const now = Date.now();
     for (const [id7, download] of this.active) {
-      if (!download.reading && now - download.touchedAt >= TRANSFER_IDLE_MS) this.active.delete(id7);
+      if (!download.reading && now - download.touchedAt >= TRANSFER_IDLE_MS) this.release(id7);
     }
   }
 };
@@ -80550,6 +80668,22 @@ function createRemoteId() {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+// packages/client-core/dist/inline-image.js
+function isImageBase64(value) {
+  if (value.length < 4 || value.length % 4 !== 0)
+    return false;
+  const end = value.search(/[^A-Za-z0-9+/]/u);
+  return end === -1 || end === value.length - 1 && value.endsWith("=") || end === value.length - 2 && value.endsWith("==");
+}
+function isInlineImageUrl(value, mediaTypes) {
+  for (const mediaType of mediaTypes) {
+    const prefix = `data:${mediaType};base64,`;
+    if (value.startsWith(prefix))
+      return isImageBase64(value.slice(prefix.length));
+  }
+  return false;
+}
+
 // packages/client-core/dist/codex-client.js
 var codexGoalStatuses = ["active", "paused", "blocked", "usageLimited", "budgetLimited", "complete"];
 function parseCodexThreadGoal(value, threadId) {
@@ -80568,7 +80702,6 @@ function parseCodexThreadGoal(value, threadId) {
 }
 var MAX_DISPLAY_ITEM_TEXT = 256 * 1024;
 var CODEX_IMAGE_MEDIA_TYPES = /* @__PURE__ */ new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
-var DATA_IMAGE_URL = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/]+={0,2})$/u;
 var CodexRemoteClient = class {
   core;
   historyPreview;
@@ -81033,26 +81166,12 @@ function isImageContent(value) {
 }
 function imageDataUri(value) {
   const url2 = typeof value.url === "string" ? value.url : typeof value.image_url === "string" ? value.image_url : isRecord2(value.image_url) && typeof value.image_url.url === "string" ? value.image_url.url : void 0;
-  const parsed = url2 === void 0 ? void 0 : parseDataImageUrl(url2);
-  if (parsed !== void 0)
-    return parsed.url;
-  if (typeof value.data !== "string" || !isCanonicalBase64(value.data))
+  if (url2 !== void 0 && isInlineImageUrl(url2, CODEX_IMAGE_MEDIA_TYPES))
+    return url2;
+  if (typeof value.data !== "string" || !isImageBase64(value.data))
     return void 0;
   const mediaType = typeof value.mediaType === "string" ? value.mediaType : typeof value.mimeType === "string" ? value.mimeType : sniffImageMediaType(value.data);
   return mediaType !== void 0 && CODEX_IMAGE_MEDIA_TYPES.has(mediaType) ? `data:${mediaType};base64,${value.data}` : void 0;
-}
-function parseDataImageUrl(value) {
-  const match = DATA_IMAGE_URL.exec(value);
-  if (match === null)
-    return void 0;
-  const mediaType = match[1];
-  const data2 = match[2];
-  if (!CODEX_IMAGE_MEDIA_TYPES.has(mediaType) || !isCanonicalBase64(data2))
-    return void 0;
-  return { url: `data:${mediaType};base64,${data2}`, mediaType, data: data2 };
-}
-function isCanonicalBase64(value) {
-  return value.length >= 4 && value.length % 4 === 0 && /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u.test(value);
 }
 function sniffImageMediaType(data2) {
   const bytes = base64PrefixBytes(data2, 32);
@@ -81730,6 +81849,89 @@ function canonicalBase64ToBytes(value) {
     bytes[index] = binary.charCodeAt(index);
   return bytes;
 }
+
+// packages/client-core/dist/workspace-download.js
+function invalid() {
+  return new RemoteGatewayError("INVALID_MESSAGE", "Invalid workspace download response.");
+}
+var WorkspaceDownloads = class {
+  client;
+  binary;
+  office;
+  member;
+  chunkBytes;
+  constructor(client, capabilities) {
+    this.client = client;
+    this.member = capabilities.includes(MEMBER_RELAY_UPLOAD_CAPABILITY);
+    this.binary = capabilities.includes(WORKSPACE_DOWNLOAD_CAPABILITY);
+    this.office = this.binary && capabilities.includes(WORKSPACE_OFFICE_DOWNLOAD_CAPABILITY);
+    if (capabilities.includes(WORKSPACE_DOWNLOAD_LARGE_CHUNK_CAPABILITY))
+      this.chunkBytes = WORKSPACE_DOWNLOAD_LARGE_CHUNK_BYTES;
+  }
+  maxBytes() {
+    return workspaceUploadMaxBytes(this.client.getStats().mode, this.member);
+  }
+  async render(request2, office, timeoutMs) {
+    let pdf;
+    const metadata = await this.stream(request2, (chunk, offset2, total) => {
+      pdf ??= new Uint8Array(total);
+      pdf.set(chunk, offset2);
+    }, { office, timeoutMs });
+    if (!metadata || !pdf)
+      throw invalid();
+    return { ...metadata, bytes: pdf.byteLength, data: pdf, offset: 0, eof: true };
+  }
+  async stream(request2, write3, render) {
+    if (!this.binary || render && !this.office)
+      throw new RemoteGatewayError("FEATURE_NOT_SUPPORTED", "Download unavailable.");
+    const { sessionId, path, signal, maxBytes: maxBytes2, expectedBytes } = request2;
+    const check2 = (total) => {
+      if (signal?.aborted)
+        throw new RemoteGatewayError("RPC_ABORTED", "Download cancelled.");
+      const limit = this.maxBytes();
+      if (total > limit)
+        throw new RemoteGatewayError("WORKSPACE_TOO_LARGE", "Download exceeds connection limit.", { maxBytes: limit });
+      if (total > maxBytes2)
+        throw new RemoteGatewayError("RESPONSE_TOO_LARGE", "Download exceeds local limit.", { maxBytes: maxBytes2 });
+      if (expectedBytes !== void 0 && total !== expectedBytes)
+        throw new RemoteGatewayError("WORKSPACE_CHANGED", "File size changed.");
+    };
+    check2(expectedBytes ?? 0);
+    const opened = await this.client.rpc("workspace.download.open", {
+      sessionId,
+      path,
+      ...this.chunkBytes && { chunkBytes: this.chunkBytes },
+      ...render && { office: render.office }
+    }, signal, render && { timeoutMs: render.timeoutMs });
+    const id7 = workspaceDownloadDescriptorSchema.shape.transferId.safeParse(opened?.transferId);
+    if (!id7.success)
+      throw invalid();
+    const transferId2 = id7.data;
+    try {
+      const parsed = workspaceDownloadDescriptorSchema.safeParse(opened);
+      if (!parsed.success)
+        throw invalid();
+      const { totalBytes, chunkBytes: chunkBytes2, office } = parsed.data;
+      if (chunkBytes2 !== this.chunkBytes || Boolean(office) !== Boolean(render) || office && !totalBytes)
+        throw invalid();
+      const step = chunkBytes2 ?? HARNESS_API_TRANSFER_CHUNK_BYTES;
+      check2(totalBytes);
+      for (let offset2 = 0, index = 0; offset2 < totalBytes; index += 1) {
+        check2(totalBytes);
+        const chunk = await this.client.rpc("workspace.download.chunk", { transferId: transferId2, index }, signal);
+        check2(totalBytes);
+        if (chunk?.kind !== "workspace.binary.chunk" || chunk.transferId !== transferId2 || chunk.index !== index || !(chunk.data instanceof Uint8Array) || chunk.data.byteLength !== Math.min(step, totalBytes - offset2))
+          throw invalid();
+        await write3(chunk.data, offset2, totalBytes);
+        offset2 += chunk.data.byteLength;
+      }
+      check2(totalBytes);
+      return office;
+    } finally {
+      await this.client.rpc("workspace.download.close", { transferId: transferId2 }, void 0, { timeoutMs: 5e3 }).catch(() => void 0);
+    }
+  }
+};
 
 // packages/client-core/dist/index.js
 var RemoteClientCore = class {
@@ -87339,6 +87541,7 @@ var ClientConnection = class {
     let closeError;
     let releaseGatewayGate;
     let connectSucceeded = false;
+    let invalidateGateway;
     let observedParallelConnections;
     const onAbort = () => {
       void client?.close().catch(() => void 0);
@@ -87368,6 +87571,8 @@ var ClientConnection = class {
           targetDeviceId: shortId(target3.deviceId)
         });
       }
+      const forgetRoute = () => this.context.server.forgetPeerGateway?.(targetDeviceId, gatewayBaseUrl);
+      invalidateGateway = forgetRoute;
       const createTransport = (attempt, hooks = {}) => new AdaptiveTransport(
         websocketUrl(gatewayBaseUrl),
         {
@@ -87382,6 +87587,10 @@ var ClientConnection = class {
           ...rtcFactory === void 0 || attempt === "relay" ? {} : { rtcFactory },
           fetchIceServers: async (connectionId) => iceServersForAttempt(attempt, await this.context.server.turnCredentials(connectionId, gatewayBaseUrl)),
           ...hooks,
+          onDisconnect: (event2) => {
+            if (event2.rediscoverGateway) forgetRoute();
+            hooks.onDisconnect?.(event2);
+          },
           onConnectAccepted: (info) => {
             observedParallelConnections = info.parallelConnections;
             hooks.onConnectAccepted?.(info);
@@ -87430,6 +87639,7 @@ var ClientConnection = class {
         stopProgressTimer();
         stopProgressTimer = () => void 0;
       }
+      invalidateGateway = void 0;
       const connectedClient = client;
       const connectedTransport = transport;
       const connectedPreference = transportPreferenceForMode(connectedClient.getStats().mode);
@@ -87469,6 +87679,7 @@ var ClientConnection = class {
         ...serverDevice.harnessVersion === void 0 ? {} : { harnessVersion: serverDevice.harnessVersion }
       };
     } catch (error62) {
+      if (!signal?.aborted) invalidateGateway?.();
       this.clearConnectionProgress(progressRunId);
       const failure4 = closed && closeError !== void 0 ? closeError : error62;
       await client?.close().catch(() => void 0);
@@ -87573,8 +87784,10 @@ function canReconnect(error62) {
     "HOST_OFFLINE",
     "CONNECTION_FAILED",
     "CONNECTION_NOT_FOUND",
-    "TRANSPORT_CLOSED",
     "RPC_TIMEOUT",
+    // A failed dial clears the cached gateway. Retry discovery on the next backoff.
+    "TRANSPORT_SETUP_FAILED",
+    "TRANSPORT_CLOSED",
     "P2P_FAILED",
     "TURN_UNAVAILABLE",
     "RELAY_UNAVAILABLE",
@@ -89469,7 +89682,7 @@ function isProjectListUnsupported(error62) {
 var CODEX_IMAGE_MEDIA_TYPES2 = /* @__PURE__ */ new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 var CODEX_IMAGE_ATTACHMENT_PREFIX = "codex-image:";
 var MAX_CODEX_IMAGE_BASE64 = 288 * 1024 * 1024;
-var DATA_IMAGE_URL2 = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/]+={0,2})$/u;
+var DATA_IMAGE_URL = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/]+={0,2})$/u;
 function string5(value) {
   return typeof value === "string" ? value : void 0;
 }
@@ -89546,20 +89759,20 @@ function isImageContent2(block) {
 }
 function parseImageBlock(block) {
   const url2 = string5(block.url) ?? string5(block.image_url) ?? string5(record7(block.image_url).url);
-  const parsed = url2 === void 0 ? void 0 : parseDataImageUrl2(url2);
+  const parsed = url2 === void 0 ? void 0 : parseDataImageUrl(url2);
   if (parsed !== void 0) return parsed;
   const data2 = string5(block.data);
-  if (data2 === void 0 || !isCanonicalBase642(data2)) return void 0;
+  if (data2 === void 0 || !isCanonicalBase64(data2)) return void 0;
   if (data2.length > MAX_CODEX_IMAGE_BASE64) return void 0;
   const mediaType = string5(block.mediaType) ?? string5(block.mimeType) ?? sniffImageMediaType2(data2);
   return mediaType !== void 0 && CODEX_IMAGE_MEDIA_TYPES2.has(mediaType) ? { mediaType, data: data2, url: `data:${mediaType};base64,${data2}` } : void 0;
 }
-function parseDataImageUrl2(value) {
-  const match = DATA_IMAGE_URL2.exec(value);
+function parseDataImageUrl(value) {
+  const match = DATA_IMAGE_URL.exec(value);
   if (match === null) return void 0;
   const mediaType = match[1];
   const data2 = match[2];
-  if (!CODEX_IMAGE_MEDIA_TYPES2.has(mediaType) || !isCanonicalBase642(data2)) return void 0;
+  if (!CODEX_IMAGE_MEDIA_TYPES2.has(mediaType) || !isCanonicalBase64(data2)) return void 0;
   return { mediaType, data: data2, url: `data:${mediaType};base64,${data2}` };
 }
 function collectImageBlocks(value, output2 = []) {
@@ -89679,7 +89892,7 @@ function stringFromBytes(bytes, start, end) {
   for (let index = start; index < end; index += 1) output2 += String.fromCharCode(bytes[index]);
   return output2;
 }
-function isCanonicalBase642(value) {
+function isCanonicalBase64(value) {
   if (value.length < 4 || value.length % 4 !== 0) return false;
   const padding = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
   return !/[^A-Za-z0-9+/]/u.test(value.slice(0, value.length - padding));
@@ -89736,7 +89949,7 @@ function codexPromptInput(content) {
       continue;
     }
     if (value.type === "image") {
-      if (typeof value.mediaType !== "string" || !CODEX_IMAGE_MEDIA_TYPES3.has(value.mediaType) || typeof value.data !== "string" || value.data.length > MAX_CODEX_IMAGE_BASE642 || !isCanonicalBase642(value.data)) return void 0;
+      if (typeof value.mediaType !== "string" || !CODEX_IMAGE_MEDIA_TYPES3.has(value.mediaType) || typeof value.data !== "string" || value.data.length > MAX_CODEX_IMAGE_BASE642 || !isCanonicalBase64(value.data)) return void 0;
       input4.push({ type: "image", mediaType: value.mediaType, data: value.data });
       continue;
     }
@@ -92497,7 +92710,7 @@ var RemoteTypertGateway2 = class {
     this.historyCache = historyCache;
   }
   frameTransfers;
-  binaryWorkspaceReads;
+  workspaceFeatures;
   async invoke(request2) {
     const result = await this.dispatch(
       `${request2.namespace}/${request2.method}`,
@@ -92556,7 +92769,18 @@ var RemoteTypertGateway2 = class {
     const request2 = { endpoint, payload };
     const encoded = new TextEncoder().encode(JSON.stringify(request2));
     let response;
-    if (endpoint === "workspaceFiles/readBytes" && isCompleteWorkspaceRead(payload) && await this.supportsBinaryWorkspaceReads(signal)) {
+    const office = foregroundOfficeRequest(endpoint, payload);
+    const completeRead = endpoint === "workspaceFiles/readBytes" && isCompleteWorkspaceRead(payload);
+    const features = office || completeRead ? await this.getWorkspaceFeatures(signal) : void 0;
+    if (office && features?.downloads.office) {
+      const value = await features.downloads.render({
+        sessionId: office.sessionId,
+        path: office.path,
+        signal,
+        maxBytes: MAX_HARNESS_API_TRANSFER_BYTES
+      }, office.namespace, 12e4);
+      response = { ok: true, value };
+    } else if (completeRead && features?.binaryReads) {
       response = await this.readBinaryWorkspaceFile(payload, signal);
     } else if (encoded.byteLength > DIRECT_REMOTE_CALL_BYTES2) {
       response = await this.callTransferred(encoded, signal, rpcOptions);
@@ -92890,12 +93114,16 @@ var RemoteTypertGateway2 = class {
     if (isRecord10(error62) && error62.isDSHRemoteError === true) return;
     await new Promise((resolve13) => signal.addEventListener("abort", () => resolve13(), { once: true }));
   }
-  async supportsBinaryWorkspaceReads(signal) {
-    if (this.binaryWorkspaceReads === void 0) {
+  async getWorkspaceFeatures(signal) {
+    if (!this.workspaceFeatures) {
       const description = await this.client.rpc("harness.transport.describe", {}, signal);
-      this.binaryWorkspaceReads = isRecord10(description) && Array.isArray(description.capabilities) && description.capabilities.includes(BINARY_WORKSPACE_READ_CAPABILITY);
+      const capabilities = isRecord10(description) && Array.isArray(description.capabilities) ? description.capabilities : [];
+      this.workspaceFeatures = {
+        binaryReads: capabilities.includes(BINARY_WORKSPACE_READ_CAPABILITY),
+        downloads: new WorkspaceDownloads(this.client, capabilities)
+      };
     }
-    return this.binaryWorkspaceReads;
+    return this.workspaceFeatures;
   }
   async readBinaryWorkspaceFile(payload, signal) {
     const descriptor2 = await this.client.rpc("workspace.read.binary.open", { payload }, signal);
@@ -93096,6 +93324,13 @@ function normalizeWorkspaceBinaryResult(endpoint, value) {
   if (!WORKSPACE_BINARY_ENDPOINTS.has(endpoint)) return value;
   if (!isRecord10(value) || typeof value.data !== "string") return value;
   return { ...value, data: base64ToBytes3(value.data) };
+}
+function foregroundOfficeRequest(endpoint, payload) {
+  if (endpoint !== "officeKit/render" && endpoint !== "officeToPdf/render") return;
+  if (!isRecord10(payload) || !isRecord10(payload.args) || Object.keys(payload).length !== 1) return;
+  const { workspaceFileScopeId, path, priority } = payload.args;
+  if (Object.keys(payload.args).length !== 3 || priority !== "foreground" || typeof workspaceFileScopeId !== "string" || typeof path !== "string") return;
+  return { sessionId: workspaceFileScopeId, path, namespace: endpoint === "officeKit/render" ? "officeKit" : "officeToPdf" };
 }
 function isCompleteWorkspaceRead(payload) {
   if (!isRecord10(payload) || !isRecord10(payload.args)) return false;
@@ -103087,14 +103322,14 @@ var BorrowerCoordinator = class {
 // packages/plugin/src/model-share/policy.ts
 async function setHostSharedModels(store, models) {
   const routes = [];
-  const invalid = [];
+  const invalid2 = [];
   const seen = /* @__PURE__ */ new Set();
   for (const raw of models) {
     const trimmed = raw.trim();
     if (trimmed === "") continue;
     const normalized = normalizeRoute(trimmed);
     if (normalized === void 0) {
-      invalid.push(trimmed);
+      invalid2.push(trimmed);
       continue;
     }
     if (!seen.has(normalized)) {
@@ -103102,10 +103337,10 @@ async function setHostSharedModels(store, models) {
       routes.push(normalized);
     }
   }
-  if (invalid.length > 0) {
+  if (invalid2.length > 0) {
     return {
       ok: false,
-      message: `Invalid model route(s): ${invalid.join(", ")}. Expected <provider>::<model>.`
+      message: `Invalid model route(s): ${invalid2.join(", ")}. Expected <provider>::<model>.`
     };
   }
   const next = await store.update((current) => ({
@@ -109482,7 +109717,7 @@ var textInput = external_exports.object({
   text: external_exports.string().min(1).max(256 * 1024)
 }).strict();
 var imageMediaType = external_exports.enum(["image/png", "image/jpeg", "image/webp", "image/gif"]);
-var canonicalBase64 = external_exports.string().min(4).max(288 * 1024 * 1024).refine(isCanonicalBase642, {
+var canonicalBase64 = external_exports.string().min(4).max(288 * 1024 * 1024).refine(isCanonicalBase64, {
   message: "Image data must use canonical base64."
 });
 var imageInput = external_exports.object({
@@ -124992,23 +125227,23 @@ function permissionOptions(params) {
   return options;
 }
 function mapPermissionDecision(params, pending) {
-  const invalid = () => new RpcError("INVALID_MESSAGE", "The ACP approval result is not allowed.");
+  const invalid2 = () => new RpcError("INVALID_MESSAGE", "The ACP approval result is not allowed.");
   if (pending.method === "session/request_permission") {
-    if (params.result !== void 0) throw invalid();
+    if (params.result !== void 0) throw invalid2();
     if (params.decision === "cancel") return void 0;
     const kind = params.decision === "allow-once" ? "allow_once" : "reject_once";
     const option = pending.options.find((item) => item.kind === kind);
-    if (!option) throw invalid();
+    if (!option) throw invalid2();
     return { outcome: { outcome: "selected", optionId: option.optionId } };
   }
   if (pending.method === "cursor/ask_question" && params.decision === "allow-once") {
     if (params.result === void 0) return { outcome: { outcome: "answered" } };
-    if (!isRecord28(params.result)) throw invalid();
+    if (!isRecord28(params.result)) throw invalid2();
     const outcomeRecord = isRecord28(params.result.outcome) ? params.result.outcome : params.result;
     const outcomeKind = typeof outcomeRecord.outcome === "string" ? outcomeRecord.outcome : "answered";
-    if (outcomeKind !== "answered" && outcomeKind !== "selected") throw invalid();
+    if (outcomeKind !== "answered" && outcomeKind !== "selected") throw invalid2();
     const allowedKeys = /* @__PURE__ */ new Set(["outcome", "answers", "selectedOptionIds", "response"]);
-    if (Object.keys(outcomeRecord).some((key) => !allowedKeys.has(key))) throw invalid();
+    if (Object.keys(outcomeRecord).some((key) => !allowedKeys.has(key))) throw invalid2();
     return {
       outcome: {
         outcome: outcomeKind,
@@ -125020,7 +125255,7 @@ function mapPermissionDecision(params, pending) {
   }
   const outcome = pending.method === "cursor/create_plan" ? params.decision === "allow-once" ? "accepted" : params.decision === "cancel" ? "cancelled" : "rejected" : "cancelled";
   if (params.result !== void 0) {
-    if (!isRecord28(params.result) || Object.keys(params.result).length !== 1 || !isRecord28(params.result.outcome) || Object.keys(params.result.outcome).length !== 1 || params.result.outcome.outcome !== outcome) throw invalid();
+    if (!isRecord28(params.result) || Object.keys(params.result).length !== 1 || !isRecord28(params.result.outcome) || Object.keys(params.result.outcome).length !== 1 || params.result.outcome.outcome !== outcome) throw invalid2();
   }
   return { outcome: { outcome } };
 }
@@ -129139,6 +129374,7 @@ var STRIPPED_HOST_CAPABILITIES = /* @__PURE__ */ new Set([
   LAN_UPLOAD_CAPABILITY,
   BINARY_WORKSPACE_READ_CAPABILITY,
   WORKSPACE_DOWNLOAD_CAPABILITY,
+  WORKSPACE_OFFICE_DOWNLOAD_CAPABILITY,
   WORKSPACE_DOWNLOAD_LARGE_CHUNK_CAPABILITY,
   LARGE_SECURE_MESSAGES_CAPABILITY
 ]);
@@ -129154,7 +129390,7 @@ function collectGatewayCapabilities(deps, hostCapabilities) {
   if (deps.enableLargeSecureMessages) extras.push(LARGE_SECURE_MESSAGES_CAPABILITY);
   if (deps.harnessRemote !== void 0 && remoteAvailable) extras.push("harness.remote.stream.transfer.v1", "harness.remote.core03.v1");
   if (remoteAvailable && deps.harnessRemote?.supportsBinaryWorkspaceRead()) {
-    extras.push(BINARY_WORKSPACE_READ_CAPABILITY, WORKSPACE_DOWNLOAD_CAPABILITY, WORKSPACE_DOWNLOAD_LARGE_CHUNK_CAPABILITY);
+    extras.push(BINARY_WORKSPACE_READ_CAPABILITY, WORKSPACE_DOWNLOAD_CAPABILITY, WORKSPACE_DOWNLOAD_LARGE_CHUNK_CAPABILITY, WORKSPACE_OFFICE_DOWNLOAD_CAPABILITY);
   }
   if (deps.compaction !== void 0) extras.push(REMOTE_COMPACTION_CAPABILITY);
   extras.push(...collectUploadCapabilities(deps, hostCapabilities));
@@ -129801,7 +130037,7 @@ var HostServerConnection = class {
           protocols: [PROTOCOL_VERSION],
           clientVersion: PLUGIN_VERSION,
           ...this.harnessVersion === void 0 ? {} : { harnessVersion: this.harnessVersion },
-          capabilities: offeredCapabilities,
+          capabilities: [.../* @__PURE__ */ new Set([...offeredCapabilities, "gateway.discovery.v1"])],
           ...recoveryTickets.length ? { recoveryTickets } : {}
         });
       };
@@ -131370,7 +131606,14 @@ var SESSION_PROJECTION_WHITELIST = /* @__PURE__ */ new Set([
   "view",
   "sessionStats",
   "tokenUsage",
-  "contextPressure"
+  "contextPressure",
+  // DSH 0.2.2-rc.4/0.3 moved the subagent roster out of `agentTeam.members`.
+  // Clients (DSH Go and the Remote clients) only read the direct children from
+  // the `session/list` rows, so these must not fall under the unknown-key cap:
+  // a handful of children with real labels already exceeds 4 KiB.
+  "subagentCatalog",
+  "subagentTiming",
+  "subagent"
 ]);
 var DANGEROUS_KEYS = /* @__PURE__ */ new Set(["__proto__", "prototype", "constructor"]);
 var MAX_WHITELIST_PROJECTION_BYTES = 64 * 1024;
@@ -132254,7 +132497,8 @@ var HarnessRemoteBridge = class {
   lifetime = new AbortController();
   workspaceDownloads = new WorkspaceDownloadPeer(
     (endpoint, args) => this.call({ endpoint: `workspaceFiles/${endpoint}`, payload: { args } }, true),
-    () => workspaceUploadMaxBytes(this.workspaceReadTransport?.mode?.(), this.workspaceReadTransport?.member?.())
+    () => workspaceUploadMaxBytes(this.workspaceReadTransport?.mode?.(), this.workspaceReadTransport?.member?.()),
+    (office, args) => this.call({ endpoint: office + "/render", payload: { args: { ...args, priority: "foreground" } } }, true)
   );
   streams = /* @__PURE__ */ new Map();
   transfers = new PeerTransferStore({
@@ -132612,16 +132856,19 @@ var HarnessRemoteBridge = class {
     return this.transfers.encodeResponse(params.transferId, response, this.completeWorkspaceResponseGuard(request2, response));
   }
   completeWorkspaceResponseGuard(request2, response) {
-    if (request2.endpoint !== "workspaceFiles/readBytes" || !isCompleteWorkspaceRead2(typertArgsEnvelope(record12(request2.payload))) || !response.ok || !isJsonRecord(response.value)) return;
+    const office = OFFICE_RENDER_ENDPOINTS.has(request2.endpoint);
+    if (!office && (request2.endpoint !== "workspaceFiles/readBytes" || !isCompleteWorkspaceRead2(typertArgsEnvelope(record12(request2.payload))))) return;
+    if (!response.ok || !isJsonRecord(response.value)) return;
     const { data: data2 } = response.value;
     if (typeof data2 !== "string" && !isBinary(data2)) return;
     const bytes = typeof data2 === "string" ? Buffer.byteLength(data2, "base64") : data2.byteLength;
-    return () => this.assertCompleteWorkspaceReadSize(bytes);
+    return () => this.assertCompleteWorkspaceReadSize(bytes, office);
   }
-  assertCompleteWorkspaceReadSize(bytes) {
+  assertCompleteWorkspaceReadSize(bytes, office = false) {
     const mode2 = this.workspaceReadTransport?.mode?.();
     const member = this.workspaceReadTransport?.member?.();
-    const limit = Math.min(MAX_COMPLETE_WORKSPACE_READ_BYTES, workspaceUploadMaxBytes(mode2, member));
+    const networkLimit = workspaceUploadMaxBytes(mode2, member);
+    const limit = office ? networkLimit : Math.min(MAX_COMPLETE_WORKSPACE_READ_BYTES, networkLimit);
     if (bytes > limit) {
       throw workspaceFileFailure("WORKSPACE_TOO_LARGE", "The requested workspace file is too large.", "too-large");
     }
