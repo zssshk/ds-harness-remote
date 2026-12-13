@@ -1,3 +1,6 @@
+import type { ImageFragment } from './image-frame.js'
+export { imageFrameReceiver, imageFragmentSchema, MAX_IMAGE_FRAME_LENGTH, MAX_IMAGE_FRAME_PARTS, type ImageFragment } from './image-frame.js'
+export { acpContentBlocks, acpReplyImages, codexImagePath, codexToolImageSources } from './reply-images.js'
 export { LAN_UPLOAD_CAPABILITY, LAN_UPLOAD_MIN_BYTES, LAN_UPLOAD_TICKET_MS, LAN_UPLOAD_CONNECT_MS, lanUploadScopeSchema, lanUploadRequestSchema, lanUploadOfferSchema, isLanUploadAddress, validateLanUploadOffer, createLanUploadPrologue, type LanUploadOffer } from './lan-upload.js'
 import { TRANSPORT_UPGRADE_METHODS } from './transport-upgrade.js'
 export {
@@ -32,17 +35,29 @@ export const GATEWAY_CACHE_MS = 5 * 60_000
 
 export function isGatewayOrigin(server: string, api: unknown): api is string {
   if (typeof api !== 'string') return false
-  if (api === server) return true
   try {
     const url = new URL(api)
-    return url.origin === api && url.protocol === 'https:'
+    return url.origin === api && url.port !== '0'
+      && (url.protocol === 'https:' || (url.protocol === 'http:' && api === server))
   } catch { return false }
 }
 
-/** The authenticated discovery response owns the mapping. Never derive a hostname from the opaque ID. */
-export function sharedGatewayOrigin(server: string, id: unknown, api: unknown, ws: unknown): string | undefined {
-  if (typeof id !== 'string' || !id.trim() || !isGatewayOrigin(server, api)) return undefined
-  return ws === api.replace(/^http/, 'ws') + '/ws/v1/connect' ? api : undefined
+export interface GatewayRoute {
+  lane: 'standard' | 'pro'
+  origin: string
+}
+
+/** Trust only the authenticated Server's complete endpoint pair. IDs are opaque. */
+export function parseGatewayRoute(server: string, value: unknown): GatewayRoute | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const { lane, gatewayId, apiBaseUrl, deviceWsUrl } = value as Record<string, unknown>
+  if (lane !== 'standard' && lane !== 'pro') return undefined
+  if (gatewayId !== undefined && (lane !== 'standard' || typeof gatewayId !== 'string' || !gatewayId.trim())) return undefined
+  // Legacy standard responses may omit endpoints. Never infer a different origin.
+  if (lane === 'standard' && gatewayId === undefined && deviceWsUrl === undefined
+    && (apiBaseUrl === undefined || apiBaseUrl === server)) return { lane, origin: server }
+  if (!isGatewayOrigin(server, apiBaseUrl) || deviceWsUrl !== apiBaseUrl.replace(/^http/, 'ws') + '/ws/v1/connect') return undefined
+  return { lane, origin: apiBaseUrl }
 }
 
 import { parseWireJson } from './wire-json.js'
@@ -1037,6 +1052,7 @@ export interface CodexAppStreamCloseParams {
 }
 
 export interface CodexAppFrameData {
+  imageFragment?: ImageFragment
   streamId: string
   frame: {
     method: string
@@ -1107,6 +1123,7 @@ export interface AgentAcpStreamCloseParams {
 }
 
 export interface AgentAcpFrameData {
+  imageFragment?: ImageFragment
   /** Host-owned prompt state at delivery. External clients can still be active. */
   hostTurnActive?: boolean
   /** Delivered from the offline frame buffer, never a new prompt. */

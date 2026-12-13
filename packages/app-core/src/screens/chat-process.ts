@@ -1,4 +1,5 @@
 import type { ChatItem, ChatMessage, ToolActivity } from '../types'
+import { commandDescription, isCommandTool } from '../lib/command-description'
 import { hasVisibleMessageText } from '../state/event-reducer'
 import { strings } from '../locales/i18n'
 
@@ -27,6 +28,19 @@ export function processSegments(items: ChatItem[]): ProcessSegment[] {
     }
   }
   flush()
+  // A live Codex tool and the following reply often arrive in separate batches.
+  // Project at turn scope so changing the final reply never mutates stored rows.
+  const images = items.flatMap(item => item.kind === 'tool' && item.sessionId.startsWith('codex:') ? item.images ?? [] : [])
+  if (images.length) {
+    const response = segments.findLast(segment => segment.kind === 'response')
+    if (response?.kind === 'response') {
+      const merged = [...(response.item.images ?? [])]
+      for (const image of images) {
+        if (!merged.some(existing => image.attachmentId ? image.attachmentId === existing.attachmentId : image.uri === existing.uri)) merged.push(image)
+      }
+      response.item.images = merged
+    }
+  }
   return segments
 }
 
@@ -45,6 +59,14 @@ export function shouldShowTurnResponseActions(options: {
   if (options.segmentIndex !== options.lastResponseIndex) return false
   if (options.turnEnded) return true
   return !options.isTurnRunning && !options.hasActiveItem
+}
+
+export function isActiveChatItem(item: ChatItem): boolean {
+  if (item.turnEnd !== undefined) return false
+  if (item.kind === 'message') return item.streaming === true
+  if (item.kind === 'tool') return item.state === 'running'
+  if (item.kind === 'approval' || item.kind === 'question') return item.outcome === undefined
+  return false
 }
 
 /**
@@ -171,7 +193,7 @@ export function toolActivity(tool: ToolActivity): ProcessActivity {
   if (['grep', 'glob', 'grep_search', 'find_by_name', 'list_dir'].includes(name) || name.endsWith('_inspect')) return 'search'
   if (['write', 'write_file', 'write_to_file'].includes(name)) return 'write'
   if (['edit', 'edit_file', 'apply_patch', 'patch', 'replace_file_content', 'multi_replace_file_content'].includes(name)) return 'edit'
-  if (['bash', 'pwsh', 'exec_command', 'write_stdin', 'run_command', 'command_status', 'send_command_input'].includes(name) || name.startsWith('terminal_')) return 'commands'
+  if (isCommandTool(tool.toolKey ?? tool.toolName)) return 'commands'
   if (name === 'run_code') return 'code'
   if (name === 'web_search' || name === 'search_web') return 'webSearch'
   if (name === 'web_fetch' || name === 'read_url_content') return 'webFetch'
@@ -204,6 +226,8 @@ export function processDetail(tool: ToolActivity): string | undefined {
         const active = validTodos.find(t => t.status === 'in_progress')?.content
         return active ? `${done}/${total} · ${normalize(active)}` : `${done}/${total}`
       }
+      const description = commandDescription(args)
+      if (description !== undefined && ('command' in args || 'cmd' in args || 'CommandLine' in args)) return normalize(description)
       for (const key of ['title', 'description', 'objective', 'task', 'task_name', 'TaskName', 'name', 'question', 'questions', 'prompt',
         'message', 'command', 'cmd', 'CommandLine', 'queries', 'query', 'Query', 'pattern', 'Pattern', 'url', 'Url', 'uri',
         'file_path', 'path', 'target', 'TargetFile', 'AbsolutePath', 'DirectoryPath', 'SearchPath', 'action', 'status']) {
@@ -255,7 +279,7 @@ export function processSummary(counts: ReadonlyMap<ProcessActivity, number>): st
   const ranked = [...merged].sort((a, b) => b[1] - a[1])
   if (ranked.length === 0) return completedProcessTitle([])
   return ranked.map(([kind, count]) => {
-    if (kind === 'commands' || kind === 'read' || kind === 'edit') return strings.chatProcess.activityCounts[kind](count)
-    return `${strings.chatProcess.processActivity[kind].done} × ${count}`
+    const label = strings.chatProcess.processActivity[kind].done
+    return count > 1 ? `${label} × ${count}` : label
   }).join(' · ')
 }

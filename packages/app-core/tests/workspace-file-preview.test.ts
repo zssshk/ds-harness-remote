@@ -16,6 +16,7 @@ import {
   PREVIEW_CHUNK_BYTES,
   safeOpenMimeType,
   sanitizeOpenFileName,
+  workspaceVideoExtension,
   WORKSPACE_PREVIEW_CHANGED,
   WORKSPACE_PREVIEW_INVALID,
   WORKSPACE_PREVIEW_TOO_LARGE,
@@ -221,6 +222,9 @@ describe('workspace file classification', () => {
     expect(classifyWorkspaceFile(DOC_PATH)).toBe('office')
     expect(classifyWorkspaceFile('docs/report.docm')).toBe('unsupported')
     expect(classifyWorkspaceFile('src/main.ts')).toBe('text')
+    expect(classifyWorkspaceFile('src/main.mts')).toBe('text')
+    expect(classifyWorkspaceFile('clips/demo.MP4')).toBe('video')
+    expect(classifyWorkspaceFile('clips/stream.m3u8')).toBe('unsupported')
     expect(classifyWorkspaceFile('Dockerfile')).toBe('text')
     expect(classifyWorkspaceFile('assets/logo.svg')).toBe('text')
     expect(classifyWorkspaceFile('index.html')).toBe('text')
@@ -867,6 +871,27 @@ describe('workspace download maximum', () => {
 })
 
 describe('open/save filename sanitization and MIME allowlist', () => {
+  it('limits native playback to supported local containers and identifies videos for Android viewers', async () => {
+    await runScenarios([
+      ['clip.MP4', 'mp4', 'mp4', 'video/mp4'],
+      ['path/to/test.Mov', 'mov', 'mov', 'video/quicktime'],
+      ['clip.m4v', 'm4v', 'm4v', 'video/x-m4v'],
+      ['clip.3gp', '3gp', '3gp', 'video/3gpp'],
+      ['clip.webm', undefined, 'webm', 'video/webm'],
+      ['clip.mkv', undefined, 'mkv', 'video/x-matroska'],
+      ['clip.avi', undefined, undefined, 'video/x-msvideo'],
+      ...['clip.mp4.m3u8', 'clip.mp4.apk', 'src/main.ts', 'main.mts', 'mp4', '.mp4', 'clip.constructor']
+        .map(path => [path, undefined, undefined, 'application/octet-stream']),
+    ].map(([path, ios, android, mime]) => ({
+      name: path!,
+      run: () => {
+        expect(workspaceVideoExtension(path!, 'ios')).toBe(ios)
+        expect(workspaceVideoExtension(path!, 'android')).toBe(android)
+        expect(safeOpenMimeType(path!)).toBe(mime)
+      },
+    })))
+  })
+
   it('preserves file extension when truncating filenames longer than 120 chars', () => {
     const longPdf = `${'长文件名样本'.repeat(30)}.pdf`
     const sanitized = sanitizeOpenFileName(longPdf)
@@ -921,3 +946,21 @@ it('streams a converted XLSX above the secure frame size and saves only the orig
   expect(saved).toBe(original.length)
   expect(rpc.mock.calls.filter(([method]) => method === 'workspace.download.close')).toHaveLength(2)
 }, 15000)
+
+it('reads Codex workspace images through scoped Base64 chunks even on a binary-capable Host', async () => {
+  const data = png(40, 30)
+  const source = stat({ bytes: data.length })
+  const rpc = vi.fn(async (method: string, request: { endpoint: string; payload: { args: { workspaceFileScopeId: string; path: string } } }) => {
+    expect(method).toBe('harness.remote.call')
+    expect(request.payload.args).toMatchObject({ workspaceFileScopeId: 'codex:thread', path: IMAGE_PATH })
+    if (request.endpoint === 'workspaceFiles/stat') return { ok: true, value: source }
+    expect(request.endpoint).toBe('workspaceFiles/readBytes')
+    return { ok: true, value: chunk(data, 0, true, { bytes: data.length }) }
+  })
+  const core = { rpc, getStats: () => ({ mode: 'Relay' }) } as unknown as RemoteClientCore
+  const tools = new HarnessSessionTools(new RemoteTypertGateway(core), new WorkspaceDownloads(core, ['workspace.download.binary.v1']))
+  expect(tools.downloads?.binary).toBe(true)
+  await expect(loadWorkspacePreview(tools, 'codex:thread', IMAGE_PATH, 'image'))
+    .resolves.toMatchObject({ data: base64(data), mimeType: 'image/png' })
+  expect(rpc).toHaveBeenCalledTimes(3)
+})

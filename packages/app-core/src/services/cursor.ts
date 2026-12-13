@@ -1,5 +1,5 @@
 import type { AgentAcpClient } from '@ds-harness-remote/client-core'
-import type { AgentAcpFrameData } from '@ds-harness-remote/protocol'
+import { acpReplyImages, type AgentAcpFrameData } from '@ds-harness-remote/protocol'
 import type { AcpManagedBackend } from '../lib/workspace-key'
 import type {
   AgentBackend,
@@ -15,7 +15,8 @@ import type {
   ToolActivity,
   WorkspaceView,
 } from '../types'
-import { foldHistory } from '../state/event-reducer'
+import { foldHistory, imageDataUri } from '../state/event-reducer'
+import { commandDescription, isCommandTool } from '../lib/command-description'
 import { createNativeRpcId } from './rpc-id'
 import { insertTerminalLocalMessages, isSettledEphemeralInteraction, isTerminalLocalMessage } from '../state/message-helpers'
 
@@ -210,8 +211,18 @@ export function applyCursorFrame(messages: ChatItem[], sessionId: string, frame:
   return messages
 }
 
+export interface ReconcileAcpCachedPromptsOptions {
+  snapshotItems?: ReadonlySet<ChatItem> | WeakSet<ChatItem>
+  historyRunning?: boolean
+  historyHasMore?: boolean
+}
+
 /** Align pre-open prompts with their turns in the fresh transcript. */
-export function reconcileAcpCachedPrompts(history: ChatItem[], cached: ChatItem[]): {
+export function reconcileAcpCachedPrompts(
+  history: ChatItem[],
+  cached: ChatItem[],
+  options?: ReconcileAcpCachedPromptsOptions,
+): {
   history: ChatItem[]
   confirmedIds: Set<string>
   retainedIds: Set<string>
@@ -222,40 +233,64 @@ export function reconcileAcpCachedPrompts(history: ChatItem[], cached: ChatItem[
   const supersededIds = new Set<string>()
   if (!cached.some(item => item.id.startsWith('local:'))) return { history, confirmedIds, retainedIds, supersededIds }
 
+  type ReconcileTurn = {
+    prompt: ChatMessage
+    index: number
+    reply: string
+    reasoning: string
+    replyImages: number
+    toolId?: string
+    completed: boolean
+    replyIds: string[]
+  }
   const turns = (items: ChatItem[]) => {
-    const result: Array<{ prompt: ChatMessage; index: number; reply: string; reasoning: string; toolId?: string; completed: boolean; replyIds: string[] }> = []
-    let turn: (typeof result)[number] | undefined
+    const result: ReconcileTurn[] = []
+    let turn: ReconcileTurn | undefined
     for (const [index, item] of items.entries()) {
       if (item.kind === 'message' && item.role === 'user') {
         if (turn?.prompt.id.startsWith('local:') && item.id.startsWith('cursor-user:')
-          && turn.replyIds.length === 0 && turn.prompt.text === item.text) continue
-        turn = { prompt: item, index, reply: '', reasoning: '', completed: false, replyIds: [] }
+          && turn.replyIds.length === 0 && turn.prompt.text.trim() === item.text.trim()) continue
+        turn = { prompt: item, index, reply: '', reasoning: '', replyImages: 0, completed: false, replyIds: [] }
         result.push(turn)
       } else if (turn && (item.kind === 'tool' || (item.kind === 'message' && item.role === 'assistant'))) {
-        if (item.kind === 'tool') turn.toolId ??= item.id.replace(/^cursor-tool:acp-live:\d+:/u, '')
-        else {
+        if (item.kind === 'tool') {
+          const rawToolId = item.id.replace(/^cursor-tool:acp-live:\d+:/u, '')
+          // AGY live tool calls use numeric step_index (`"5"`), while transcript replay appends `:<toolName>`.
+          turn.toolId ??= /^\d+$/u.test(rawToolId) && item.toolName ? `${rawToolId}:${item.toolName}` : rawToolId
+        } else {
           turn.reply += item.text
           turn.reasoning += item.reasoning ?? ''
+          turn.replyImages += item.images?.length ?? 0
         }
         turn.replyIds.push(item.id)
-        turn.completed ||= item.turnEnd?.reason === 'completed' || item.turnEnd?.reason === 'stopped'
+        turn.completed ||= item.turnEnd?.reason === 'completed' || item.turnEnd?.reason === 'stopped' || item.turnEnd?.reason === 'failed'
       }
     }
     return result
   }
-  const signature = (turn: ReturnType<typeof turns>[number]) => {
-    if (!turn.reply && !turn.reasoning && !turn.toolId) return undefined
-    // Replay can add trailing whitespace to a finished response. Normalize
-    // only the comparison key, never the prompt, partial reply or displayed text.
-    const reply = turn.completed ? turn.reply.trimEnd() || turn.reply : turn.reply
-    return JSON.stringify([turn.prompt.text, turn.prompt.images?.length ?? 0, reply, reply ? '' : turn.reasoning,
-      reply || turn.reasoning ? '' : turn.toolId])
+  const normalizeText = (value: string) => value.replace(/\s+/gu, '')
+  const signature = (turn: ReconcileTurn) => {
+    if (!turn.reply && !turn.reasoning && turn.replyImages === 0 && !turn.toolId) return undefined
+    // AGY transcript hydration trims each response/thought segment individually and omits
+    // thinking on tool-only steps, while live streaming emits raw chunks. Key tool-only
+    // turns by normalized toolId so live thinking does not break signature matching.
+    const reply = turn.completed ? normalizeText(turn.reply) : turn.reply
+    const reasoning = turn.completed ? normalizeText(turn.reasoning) : turn.reasoning
+    const hasReply = Boolean(reply || turn.replyImages > 0)
+    return JSON.stringify([
+      turn.prompt.text.trim(),
+      turn.prompt.images?.length ?? 0,
+      reply,
+      turn.replyImages,
+      !hasReply && !turn.toolId ? reasoning : '',
+      !hasReply ? (turn.toolId ?? '') : '',
+    ])
   }
   const samePrompt = (local: ChatMessage, saved: ChatMessage) => {
     const images = saved.images ?? []
     const sentImages = local.promptImages ?? []
-    return local.text === saved.text && (local.images?.length ?? 0) === images.length
-      && (images.length === 0 || (sentImages.length === images.length && images.every((image, index) => {
+    return local.text.trim() === saved.text.trim() && (local.images?.length ?? 0) === images.length
+      && (images.length === 0 || sentImages.length === 0 || (sentImages.length === images.length && images.every((image, index) => {
         const sent = sentImages[index]!
         return image.uri === `data:${sent.mediaType};base64,${sent.data}`
       })))
@@ -265,8 +300,10 @@ export function reconcileAcpCachedPrompts(history: ChatItem[], cached: ChatItem[
   const cachedTurns = turns(cached)
   const historyTurnsById = new Map(historyTurns.map(turn => [turn.prompt.id, turn]))
   const cachedTurnsById = new Map(cachedTurns.map(turn => [turn.prompt.id, turn]))
+  const lastNativeTurnIndexInCached = cachedTurns.reduce((max, turn) =>
+    turn.prompt.nativeSeq !== undefined ? Math.max(max, turn.index) : max, -1)
   const historyTail = historyTurns.at(-1)
-  const candidates = new Map<string, typeof historyTurns>()
+  const candidates = new Map<string, ReconcileTurn[]>()
   for (const turn of historyTurns) {
     const key = signature(turn)
     if (key === undefined) continue
@@ -277,7 +314,8 @@ export function reconcileAcpCachedPrompts(history: ChatItem[], cached: ChatItem[
 
   let lastMatchedIndex = -1
   const claimedHistoryPrompts = new Set<string>()
-  const unmatchedTail: typeof historyTurns = []
+  const matchedHistoryTurnByCachedId = new Map<string, ReconcileTurn>()
+  const unmatchedTail: ReconcileTurn[] = []
   // A later match places these completed turns before the live tail, even if
   // pagination excluded them. They are not individual delivery confirmations.
   const advanceHistory = (index: number) => {
@@ -285,6 +323,92 @@ export function reconcileAcpCachedPrompts(history: ChatItem[], cached: ChatItem[
     lastMatchedIndex = index
     for (const turn of unmatchedTail) supersededIds.add(turn.prompt.id)
     unmatchedTail.length = 0
+  }
+  const matchByAnchor = (turn: ReconcileTurn): ReconcileTurn | undefined => {
+    const prompt = turn.prompt
+    const after = prompt.acpPromptAfter
+    if (after === undefined || prompt.sendState !== undefined) return undefined
+    const anchor = after === null ? undefined : (historyTurnsById.get(after) ?? matchedHistoryTurnByCachedId.get(after))
+    const cachedAnchor = after === null || after.startsWith('local:') ? undefined : cachedTurnsById.get(after)
+    const anchorValid = after === null
+      ? historyTurns[0]?.index === 0 && lastMatchedIndex < 0
+      : anchor !== undefined && (
+        cachedAnchor === undefined
+        || (anchor.prompt.nativeSeq !== undefined
+          && anchor.prompt.nativeTime === cachedAnchor.prompt.nativeTime
+          && anchor.prompt.text.trim() === cachedAnchor.prompt.text.trim())
+      )
+    if (!anchorValid) return undefined
+    const next = after === null
+      ? historyTurns[0]
+      : historyTurns.find(candidate => candidate.index > anchor!.index && candidate.index > lastMatchedIndex)
+    if (!next) return undefined
+    if ((next !== historyTail || next.completed || !turn.completed)
+      && !claimedHistoryPrompts.has(next.prompt.id) && samePrompt(prompt, next.prompt)
+      && !historyTurns.some(candidate => candidate.index > next.index && samePrompt(prompt, candidate.prompt))) {
+      return next
+    }
+    return undefined
+  }
+  const earliestHistoryNativeTime = history.reduce<number | undefined>((min, item) =>
+    item.nativeTime !== undefined && item.nativeTime > 0
+      ? (min === undefined ? item.nativeTime : Math.min(min, item.nativeTime))
+      : min,
+    undefined)
+  const firstTurnPagedOut = options?.historyHasMore === true
+    || (historyTurns[0] !== undefined && historyTurns[0].index > 0)
+  const hasPersistedPredecessorInCached = (turn: ReconcileTurn): boolean => {
+    const prompt = turn.prompt
+    const after = prompt.acpPromptAfter
+    for (const earlier of cachedTurns) {
+      if (earlier.index >= turn.index) break
+      if (earlier.prompt.nativeSeq === undefined || !samePrompt(prompt, earlier.prompt)) continue
+      if (after === null) return true
+      if (after === undefined) {
+        const predatesNative = earlier.prompt.nativeTime !== undefined && earlier.prompt.nativeTime > 0
+          && prompt.createdAt > 0 && prompt.createdAt <= earlier.prompt.nativeTime
+        const strandedBeforeLaterTurns = earlier.index < lastNativeTurnIndexInCached
+        if (predatesNative || strandedBeforeLaterTurns) return true
+        continue
+      }
+      const anchorInCached = cachedTurnsById.get(after)
+      if (anchorInCached !== undefined && anchorInCached.index < earlier.index) return true
+      const anchorInHistory = historyTurnsById.get(after) ?? matchedHistoryTurnByCachedId.get(after)
+      const earlierInHistory = historyTurnsById.get(earlier.prompt.id)
+      if (anchorInHistory !== undefined && earlierInHistory !== undefined && anchorInHistory.index < earlierInHistory.index) {
+        return true
+      }
+    }
+    return false
+  }
+  const isStaleSnapshotZombie = (turn: ReconcileTurn): boolean => {
+    const prompt = turn.prompt
+    if (prompt.sendState !== undefined) return false
+    if (prompt.acpPromptAfter === null && firstTurnPagedOut && history.length > 0) return true
+    if (!options?.snapshotItems?.has(prompt)) return false
+    if (hasPersistedPredecessorInCached(turn)) return true
+    if (turn.replyIds.length > 0) return false
+    const after = prompt.acpPromptAfter
+    if (options.historyHasMore === true && options.historyRunning === false && after === undefined
+      && earliestHistoryNativeTime !== undefined && prompt.createdAt > 0
+      && prompt.createdAt < earliestHistoryNativeTime - 60_000) {
+      return true
+    }
+    if (historyTurns.length === 0) return false
+    const anchor = typeof after === 'string'
+      ? (historyTurnsById.get(after) ?? matchedHistoryTurnByCachedId.get(after))
+      : undefined
+    const matchingHistory = historyTurns.find(candidate =>
+      (anchor === undefined || candidate.index > anchor.index)
+      && !claimedHistoryPrompts.has(candidate.prompt.id)
+      && samePrompt(prompt, candidate.prompt),
+    )
+    if (matchingHistory === undefined) return false
+    if (anchor !== undefined && historyTurns.some(candidate => candidate.index > matchingHistory.index && samePrompt(prompt, candidate.prompt))) {
+      return false
+    }
+    claimedHistoryPrompts.add(matchingHistory.prompt.id)
+    return true
   }
   const nextCandidate = new Map<string, number>()
   for (const turn of cachedTurns) {
@@ -294,31 +418,22 @@ export function reconcileAcpCachedPrompts(history: ChatItem[], cached: ChatItem[
       // Previously loaded turns reserve their places, including when a later
       // user turn has exactly the same prompt and reply.
       const previous = historyTurnsById.get(prompt.id)
-      if (previous && signature(previous) === key && previous.prompt.text === prompt.text) {
+      if (previous && (signature(previous) === key || previous.prompt.text.trim() === prompt.text.trim())) {
+        matchedHistoryTurnByCachedId.set(prompt.id, previous)
+        claimedHistoryPrompts.add(previous.prompt.id)
         advanceHistory(previous.index)
       }
       continue
     }
     if (prompt.sendState !== undefined || !turn.completed || key === undefined) {
-      // A later saved prompt marks the boundary even if the earlier reply has
-      // not been flushed. Use the predecessor recorded when the Host accepted
-      // the prompt, since a restore may already have inserted more history.
-      const after = prompt.acpPromptAfter
-      if (after !== undefined && prompt.sendState === undefined && turn.replyIds.length === 0
-        && !prompt.files?.length && !prompt.images?.length) {
-        const cachedAnchor = after === null ? undefined : cachedTurnsById.get(after)
-        const anchor = after === null ? undefined : historyTurnsById.get(after)
-        const anchored = anchor && cachedAnchor && anchor.prompt.nativeSeq !== undefined
-          && anchor.prompt.nativeTime === cachedAnchor.prompt.nativeTime
-          && anchor.prompt.text === cachedAnchor.prompt.text && signature(anchor) === signature(cachedAnchor)
-        const next = anchored ? historyTurns.find(candidate => candidate.index > anchor.index)
-          : after === null && historyTurns[0]?.index === 0 ? historyTurns[0] : undefined
-        if (next && (next !== historyTail || next.completed) && !claimedHistoryPrompts.has(next.prompt.id) && samePrompt(prompt, next.prompt)
-          && !historyTurns.some(candidate => candidate.index > next.index && samePrompt(prompt, candidate.prompt))) {
-          advanceHistory(next.index)
-          claimedHistoryPrompts.add(next.prompt.id)
-          confirmedIds.add(prompt.id)
-        }
+      const anchored = matchByAnchor(turn)
+      if (anchored) {
+        advanceHistory(anchored.index)
+        claimedHistoryPrompts.add(anchored.prompt.id)
+        matchedHistoryTurnByCachedId.set(prompt.id, anchored)
+        confirmedIds.add(prompt.id)
+      } else if (isStaleSnapshotZombie(turn)) {
+        supersededIds.add(prompt.id)
       }
       continue
     }
@@ -331,20 +446,33 @@ export function reconcileAcpCachedPrompts(history: ChatItem[], cached: ChatItem[
     }
     const match = matches[offset]
     if (!match) {
+      const anchored = matchByAnchor(turn)
+      if (anchored && anchored.completed) {
+        advanceHistory(anchored.index)
+        claimedHistoryPrompts.add(anchored.prompt.id)
+        matchedHistoryTurnByCachedId.set(prompt.id, anchored)
+        confirmedIds.add(prompt.id)
+        continue
+      }
+      if (isStaleSnapshotZombie(turn)) {
+        supersededIds.add(prompt.id)
+        continue
+      }
       unmatchedTail.push(turn)
       continue
     }
     nextCandidate.set(key, offset + 1)
     advanceHistory(match.index)
     claimedHistoryPrompts.add(match.prompt.id)
+    matchedHistoryTurnByCachedId.set(prompt.id, match)
     confirmedIds.add(prompt.id)
   }
   const firstCachedTail = unmatchedTail[0]
-  if (historyTail && firstCachedTail && historyTail.toolId === undefined
+  if (historyTail && firstCachedTail
     && lastMatchedIndex === (historyTurns.at(-2)?.index ?? -1)
     && samePrompt(firstCachedTail.prompt, historyTail.prompt)
-    && firstCachedTail.reply.startsWith(historyTail.reply)
-    && firstCachedTail.reasoning.startsWith(historyTail.reasoning)) {
+    && firstCachedTail.reply.trimStart().startsWith(historyTail.reply.trimStart())
+    && firstCachedTail.reasoning.trimStart().startsWith(historyTail.reasoning.trimStart())) {
     // The read reached the next user message before its full reply was persisted.
     // Keep the completed local reply in place of the unfinished history rows.
     confirmedIds.add(firstCachedTail.prompt.id)
@@ -358,10 +486,24 @@ export function reconcileAcpCachedPrompts(history: ChatItem[], cached: ChatItem[
   }
   // A snapshot that ends at an earlier matched turn can lag the live stream.
   // Keep the completed local suffix so the next read still has its reply anchors.
-  if (history.length === 0 || (historyTail && lastMatchedIndex === historyTail.index)) {
+  const anchoredAfterTail = (turn: ReconcileTurn) =>
+    historyTail !== undefined && turn.prompt.acpPromptAfter === historyTail.prompt.id
+  if (history.length === 0 || (historyTail && lastMatchedIndex === historyTail.index)
+    || unmatchedTail.some(anchoredAfterTail)) {
     for (const turn of unmatchedTail) {
       retainedIds.add(turn.prompt.id)
       for (const id of turn.replyIds) retainedIds.add(id)
+    }
+  } else if (historyTurns.length > 0 && lastMatchedIndex >= 0) {
+    // Another turn landed on Host after lastMatchedIndex, but these local turns
+    // completed locally and still await replay — keep them with their replies.
+    for (const turn of unmatchedTail) {
+      retainedIds.add(turn.prompt.id)
+      for (const id of turn.replyIds) retainedIds.add(id)
+    }
+  } else if (historyTurns.length > 0) {
+    for (const turn of unmatchedTail) {
+      if (isStaleSnapshotZombie(turn)) supersededIds.add(turn.prompt.id)
     }
   }
   return { history, confirmedIds, retainedIds, supersededIds }
@@ -480,14 +622,15 @@ function applySessionUpdate(messages: ChatItem[], sessionId: string, params: Rec
   const kind = stringValue(update.sessionUpdate) ?? stringValue(update.type)
   const thought = kind === 'agent_thought_chunk' || kind === 'agent_thought'
   if (thought || kind === 'agent_message_chunk' || kind === 'agent_message') {
-    const text = extractText(update)
-    if (text === undefined || text.length === 0) return messages
-    return appendAssistantDelta(messages, sessionId, text, thought)
+    const text = extractText(update) ?? ''
+    const images = thought ? [] : inlineImages(acpReplyImages(update))
+    if (!text && !images.length) return messages
+    return appendAssistantDelta(messages, sessionId, text, thought, images)
   }
   if (kind === 'prompt_completed' || kind === 'prompt_failed') {
     let next = messages
     const live = next.findLast(isStreamingAcpAssistant)
-    const hasLiveContent = live !== undefined && (live.text.length > 0 || (live.reasoning?.length ?? 0) > 0)
+    const hasLiveContent = live !== undefined && (live.text.length > 0 || !!live.images?.length || (live.reasoning?.length ?? 0) > 0)
     if (!hasLiveContent && Array.isArray(update.catchUp)) {
       for (const item of update.catchUp) {
         if (!isRecord(item) || typeof item.method !== 'string') continue
@@ -552,7 +695,7 @@ function applySessionUpdate(messages: ChatItem[], sessionId: string, params: Rec
     // A spoken reply closes the preceding activity range, as it does in DSH.
     // Retain its position when another tool starts instead of appending later text into it.
     const live = messages.findLast(isStreamingAcpAssistant)
-    if (kind === 'tool_call' && live !== undefined && live.text.trim() !== '') {
+    if (kind === 'tool_call' && live !== undefined && (live.text.trim() !== '' || !!live.images?.length)) {
       messages = finalizeAssistantLive(messages)
     }
     const callId = stringValue(update.toolCallId) ?? stringValue(update.callId) ?? stringValue(update.name) ?? 'tool'
@@ -572,9 +715,20 @@ function applySessionUpdate(messages: ChatItem[], sessionId: string, params: Rec
       || previous?.state === 'failed' ? 'failed'
       : exitCode !== undefined || statusStr === 'completed' || (kind === 'tool_call_update' && update.output !== undefined) ? 'finished'
         : previous?.state ?? 'running'
-    const argumentsText = boundedDetail(update.rawInput ?? update.parameters)
+    // OpenCode and native AGY send rawInput. AGY also mirrors it in args.
+    // Keep parameters for compatible ACP adapters. Kimi streams JSON in content instead.
+    const rawInput = update.rawInput ?? update.parameters ?? update.args
+    const kimiInput = rawInput == null ? kimiCommandInput(sessionId, previous, update) : undefined
+    const input = rawInput ?? kimiInput
+    const argumentsText = boundedDetail(input)
+    const toolKey = stringValue(update.toolName) ?? stringValue(update.name)
+      ?? previous?.toolKey ?? (update.kind === 'execute' ? 'bash' : undefined)
+    const description = update.kind === 'execute' || isCommandTool(toolKey ?? toolName)
+      ? commandDescription(input) ?? commandDescription(update) : undefined
     const delta = typeof terminalOutput.data === 'string' ? terminalOutput.data : undefined
-    const output = delta === undefined ? decodeAcpToolOutput(update)
+    const blocks = acpReplyImages(update)
+    const images = inlineImages(blocks)
+    const output = delta === undefined ? decodeAcpToolOutput(update, blocks.length > 0)
       : `${previous?.resultDetail?.text ?? ''}${delta}`.slice(-16_000)
     // pi-acp reports bash as an `execute` call whose title is the command line and
     // which carries no rawInput; keep that command visible as the call detail.
@@ -582,24 +736,23 @@ function applySessionUpdate(messages: ChatItem[], sessionId: string, params: Rec
     // `bash` is not a command line.
     const commandTitle = argumentsText === undefined && update.kind === 'execute'
       && typeof update.title === 'string' && /\s/.test(update.title.trim()) ? update.title.trim() : undefined
+    const titleFallback = commandTitle !== undefined && previous?.callDetail === undefined
+    const callArguments = titleFallback ? JSON.stringify({ command: commandTitle }) : argumentsText
     const callDetail = argumentsText !== undefined
       ? { text: argumentsText, format: 'code' as const }
-      : commandTitle !== undefined && previous?.callDetail === undefined
-        ? { text: `$ ${commandTitle}`, format: 'code' as const }
-        : previous?.callDetail
-    // pi-acp only emits `kind: 'execute'` for its bash tool, so the key lets the
-    // row be categorised as a command instead of a generic tool.
-    const toolKey = stringValue(update.toolName) ?? stringValue(update.name)
-      ?? (update.kind === 'execute' ? 'bash' : previous?.toolKey)
+      : titleFallback ? { text: `$ ${commandTitle}`, format: 'code' as const } : previous?.callDetail
     const next: ToolActivity = {
       ...previous,
+      ...(description === undefined ? {} : { summary: description.slice(0, 16_000) }),
       kind: 'tool', id, sessionId, turn, toolName, state,
+      ...(images.length ? { images } : {}),
       ...(toolKey === undefined ? {} : { toolKey }),
       createdAt: previous?.createdAt ?? Date.now(),
-      ...(argumentsText === undefined
-        ? (callDetail === undefined ? {} : { callDetail })
-        : { arguments: argumentsText, callDetail: { text: argumentsText, format: 'code' } }),
-      ...(output === undefined ? {} : { resultDetail: { text: output, format: 'code' } }),
+      ...(callDetail === undefined ? {} : { callDetail }),
+      ...(callArguments === undefined ? {} : { arguments: callArguments }),
+      // Once recognized, the streamed input no longer belongs in the result pane.
+      ...(kimiInput !== undefined ? { resultDetail: undefined }
+        : output === undefined ? {} : { resultDetail: { text: output, format: 'code' } }),
     }
     if (existing >= 0) {
       const copy = messages.slice()
@@ -747,14 +900,24 @@ function upsertApproval(
   return [...messages, item]
 }
 
-function appendAssistantDelta(messages: ChatItem[], sessionId: string, delta: string, thought: boolean): ChatItem[] {
+function inlineImages(blocks: Record<string, unknown>[]): ChatImage[] {
+  return blocks.flatMap(block => {
+    const uri = imageDataUri(block)
+    return uri === undefined ? [] : [{ uri }]
+  })
+}
+
+function appendAssistantDelta(messages: ChatItem[], sessionId: string, delta: string, thought: boolean, images: ChatImage[]): ChatItem[] {
   const index = messages.findLastIndex(isStreamingAcpAssistant)
   if (index >= 0 && index === messages.length - 1) {
     const current = messages[index] as ChatMessage
     const copy = messages.slice()
     copy[index] = thought
       ? { ...current, reasoning: (current.reasoning ?? '') + delta, streamingPhase: current.text ? 'text' : 'reasoning' }
-      : { ...current, text: current.text + delta, streamingPhase: 'text' }
+      : {
+          ...current, text: current.text + delta, streamingPhase: 'text',
+          ...(images.length ? { images: [...(current.images ?? []), ...images] } : {}),
+        }
     return copy
   }
 
@@ -767,6 +930,7 @@ function appendAssistantDelta(messages: ChatItem[], sessionId: string, delta: st
     role: 'assistant',
     turn: acpTurn(messages),
     text: thought ? '' : delta,
+    ...(images.length ? { images } : {}),
     ...(thought ? { reasoning: delta } : {}),
     createdAt: Date.now(),
     streaming: true,
@@ -809,6 +973,22 @@ function appendUserDelta(messages: ChatItem[], sessionId: string, text: string, 
   }]
 }
 
+// Kimi streams a progressively complete Bash input as text before the result.
+// Never interpret a final output, a partial fragment, or a second payload as input.
+function kimiCommandInput(sessionId: string, previous: ToolActivity | undefined, update: Record<string, unknown>) {
+  if (!sessionId.startsWith('kimi:') || previous?.toolKey !== 'bash' || previous.arguments !== undefined
+    || update.status !== 'in_progress' || update.output !== undefined || update.rawOutput !== undefined
+    || !Array.isArray(update.content) || update.content.length !== 1) return
+  const block: unknown = update.content[0]
+  if (!isRecord(block) || block.type !== 'content' || !isRecord(block.content) || block.content.type !== 'text') return
+  const text = block.content.text
+  if (typeof text !== 'string' || text.length > 16_000 || !text.trimEnd().endsWith('}')) return
+  try {
+    const input: unknown = JSON.parse(text)
+    if (isRecord(input) && typeof input.command === 'string' && input.command.trim()) return input
+  } catch { /* Incomplete streamed JSON. */ }
+}
+
 function boundedDetail(value: unknown): string | undefined {
   if (value === undefined) return undefined
   try {
@@ -817,7 +997,7 @@ function boundedDetail(value: unknown): string | undefined {
   } catch { return undefined }
 }
 
-function decodeAcpToolOutput(update: Record<string, unknown>): string | undefined {
+function decodeAcpToolOutput(update: Record<string, unknown>, hasImageBlocks: boolean): string | undefined {
   if (Array.isArray(update.content)) {
     const decoded = update.content.flatMap(item => {
       if (!isRecord(item)) return []
@@ -849,6 +1029,7 @@ function decodeAcpToolOutput(update: Record<string, unknown>): string | undefine
       .map(item => (item as { text: string }).text)
     if (textParts.length > 0) return textParts.join('\n\n').slice(0, 16_000)
   }
+  if (hasImageBlocks) return typeof update.output === 'string' ? boundedDetail(update.output) : undefined
   if (update.rawOutput !== undefined) return boundedDetail(update.rawOutput)
   if (update.output !== undefined) return boundedDetail(update.output)
   if (Array.isArray(update.content) && update.content.length === 0) return undefined

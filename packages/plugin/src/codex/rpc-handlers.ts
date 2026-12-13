@@ -9,7 +9,7 @@ import { raceTurnStarting, type TurnDiffLifecycleObserver } from '../workspace-t
 import { CODEX_THREAD_UNMATERIALIZED } from './app-server.js'
 import type { AttentionSessionInfo, CodexApprovalTurnCoordinator } from './approval-turn-coordinator.js'
 import type { CodexFrameBuffer } from './frame-buffer.js'
-import { findProjectedImageAttachment, type CodexHistoryReader } from './history-reader.js'
+import { findImageBlock, findProjectedImageAttachment, type CodexHistoryReader } from './history-reader.js'
 import { codexThreadGoal, type AllowedCodexAppMethod } from './method-policy.js'
 import type { CodexPeerBridge } from './peer-bridge.js'
 import { codexPermissionPresetFromResponse } from './permissions.js'
@@ -217,8 +217,13 @@ async function handleSessionAttachment(
   const thread = await ctx.historyReader.readThreadForHistory(connectionId, threadId, () => {
     diagnosticScope.authorized = true
   })
-  const history = projectCodexNativeHistory(thread, `codex:${threadId}`)
-  const found = findProjectedImageAttachment(history.entries, attachmentId)
+  // Tool-only turns have no assistant copy. Resolve their references from the
+  // freshly authorized thread, never from a cross-session cache.
+  let toolImage: ReturnType<typeof findProjectedImageAttachment>
+  const history = projectCodexNativeHistory(thread, `codex:${threadId}`, 'legacy', images => {
+    toolImage ??= findImageBlock(images, attachmentId)
+  })
+  const found = toolImage ?? findProjectedImageAttachment(history.entries, attachmentId)
   if (found === undefined) {
     throw new RpcError('CODEX_ATTACHMENT_NOT_FOUND', 'The CodeX image is not available in this Session.')
   }
@@ -276,6 +281,7 @@ async function handleThreadStart(
   if (typeof createdId !== 'string') {
     throw new RpcError('CODEX_INVALID_RESPONSE', 'Codex App Server returned an invalid thread.')
   }
+  if (attached) ctx.threadLifecycle.retainDraft(createdId, connectionId)
   ctx.rememberPermission(createdId, result)
   return result
 }
@@ -341,6 +347,7 @@ async function handleThreadUnsubscribe(
   await authorizeThread(ctx, connectionId, threadId, assertCurrent, diagnosticScope)
   assertCurrent()
   ctx.getPeer(connectionId)?.removeThreadSubscriptions(threadId)
+  ctx.threadLifecycle.endDraft(threadId, connectionId)
   await ctx.releaseThread(threadId)
   if (!ctx.hasSubscriber(threadId)) ctx.frameBuffer.deleteThread(threadId)
   return { status: 'unsubscribed' }
@@ -507,6 +514,13 @@ async function handleThreadSimpleMutation(
   const threadId = params.threadId as string
   await authorizeThread(ctx, connectionId, threadId, assertCurrent, diagnosticScope)
   assertCurrent()
+  // Archive can unload a draft immediately, after which goal/get fails.
+  // Check the goal now. use() defers unloading until this RPC settles, and
+  // an unsuccessful archive leaves the creator's draft retention intact.
+  if (method === 'thread/archive' && ctx.threadLifecycle.isDraft(threadId)) {
+    await ctx.releaseThread(threadId)
+    assertCurrent()
+  }
   let result: unknown
   try {
     result = await ctx.callUpstream(method, codexPermission(params).params)
@@ -515,6 +529,7 @@ async function handleThreadSimpleMutation(
     throw error
   }
   assertCurrent()
+  if (method === 'thread/archive') ctx.threadLifecycle.endDraft(threadId)
   if (method === 'thread/unarchive') {
     await ctx.workspaceAuthority.assertResultThreadAllowed(result)
     assertCurrent()
@@ -561,6 +576,7 @@ async function handleTurnStart(
     }
     finishStart(true)
     assertCurrent()
+    ctx.threadLifecycle.endDraft(threadId)
     const startedTurnId = extractTurnId(result)
     ctx.approvalsAndTurns.rememberTurnId(threadId, connectionId, startedTurnId)
     ctx.approvalsAndTurns.armTurnWatchdog(threadId)

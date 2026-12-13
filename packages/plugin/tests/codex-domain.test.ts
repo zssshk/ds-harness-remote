@@ -797,6 +797,34 @@ describe('CodexRemoteDomain', () => {
     )
   }, 10000)
 
+  it('resolves tool-only image attachments against the current authorized thread', async () => {
+    const { root } = await directories()
+    const app = new FakeAppServer(root)
+    const original = app.call.bind(app)
+    const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII='
+    let items: unknown[] = [{ id: 'generated', type: 'imageGeneration', result: data }]
+    vi.spyOn(app, 'call').mockImplementation(async (method, params) => method === 'thread/turns/list'
+      ? { data: [{ id: 'turn', status: 'completed', itemsView: 'full', items }], nextCursor: null }
+      : original(method, params))
+    const domain = new CodexRemoteDomain({ enabled: true, binary: 'codex' }, logger(), () => app)
+    try {
+      await domain.start()
+      const threadId = 'allowed-thread'
+      const history = await domain.call('observer', { method: 'dsh/sessionHistory', params: { threadId } }) as {
+        records: Array<{ event: { type: string; data: { message: { content: Array<{ content: Array<{ attachment?: { attachmentId: string } }> }> } } } }>
+      }
+      const tool = history.records.find(row => row.event.type === 'tool/result')!
+      const image = tool.event.data.message.content[0]!.content.find(block => block.attachment)!
+      expect(image).not.toHaveProperty('data')
+      const read = () => domain.call('observer', {
+        method: 'dsh/sessionAttachment', params: { threadId, attachmentId: image.attachment!.attachmentId },
+      })
+      await expect(read()).resolves.toMatchObject({ data, attachment: image.attachment })
+      items = []
+      await expect(read()).rejects.toMatchObject({ code: 'CODEX_ATTACHMENT_NOT_FOUND' })
+    } finally { await domain.close() }
+  })
+
   it('reads summary history item pages in parallel while retaining turn order', async () => {
     const { root } = await directories()
     const app = new FakeAppServer(root)
@@ -1174,6 +1202,76 @@ describe('CodexRemoteDomain', () => {
     })).resolves.toEqual({})
     await peerTwo.closeAll()
     await domain.close()
+  })
+
+  it('keeps an unsent Thread readable across stream switches until the creator or first turn releases it', async () => {
+    await runScenarios(['first-turn', 'disconnect', 'unsubscribe', 'archive', 'rejected-archive', 'rejected-turn'].map(action => ({
+      name: action,
+      run: async () => {
+        const { root } = await directories()
+        const app = new FakeAppServer(root)
+        app.unmaterializedThread = true
+        const domain = new CodexRemoteDomain({ enabled: true, binary: 'codex' }, logger(), () => app)
+        await domain.start()
+        const peer = domain.createPeer({ connectionId: 'creator', peerDeviceId: 'one' }, async () => undefined)!
+        const observer = domain.createPeer({ connectionId: 'observer', peerDeviceId: 'two' }, async () => undefined)!
+        const threadId = 'new-thread'
+        const releases = () => app.calls.filter(call => call.method === 'thread/unsubscribe')
+        const original = app.call.bind(app)
+        let moved = false
+        vi.spyOn(app, 'call').mockImplementation(async (method, params) => {
+          if (method === 'thread/archive' && action === 'rejected-archive') {
+            throw new CodexAppServerError('CODEX_UPSTREAM_ERROR', 'Archive rejected')
+          }
+          if (method === 'thread/read' && moved) return { thread: { id: threadId, cwd: root + '-other' } }
+          // Before the first turn Codex can only resolve the loaded Thread, never thread/list.
+          if (method === 'thread/read' && releases().length > 0) {
+            throw new CodexAppServerError('CODEX_UPSTREAM_ERROR', 'Thread not loaded')
+          }
+          return original(method, params)
+        })
+        try {
+          await peer.call({ method: 'thread/start', params: { cwd: root } })
+          await peer.openStream({ streamId: 'first', threadId })
+          await peer.closeStream({ streamId: 'first' })
+          await observer.call({ method: 'thread/unsubscribe', params: { threadId } })
+          await observer.closeAll()
+          // A retained draft still has to pass the current workspace check.
+          moved = true
+          await expect(peer.call({ method: 'thread/goal/get', params: { threadId } }))
+            .rejects.toMatchObject({ code: 'CODEX_THREAD_NOT_ALLOWED' })
+          moved = false
+          await peer.call({ method: 'thread/goal/get', params: { threadId } })
+          await peer.openStream({ streamId: 'reopened', threadId })
+          await peer.call({ method: 'dsh/sessionHistory', params: { threadId } })
+          await peer.closeStream({ streamId: 'reopened' })
+          expect(releases()).toHaveLength(0)
+          if (action === 'first-turn' || action === 'rejected-turn') {
+            app.rejectTurnStartBusy = action === 'rejected-turn'
+            const turn = peer.call({ method: 'turn/start', params: { threadId, input: [{ type: 'text', text: 'hello' }] } })
+            if (action === 'rejected-turn') {
+              await expect(turn).rejects.toThrow()
+              expect(releases()).toHaveLength(0)
+              await peer.closeAll()
+            } else {
+              await turn
+              expect(releases()).toHaveLength(0)
+              app.emit({ kind: 'notification', method: 'turn/completed', params: { threadId, turn: { id: 'turn-1' } } })
+              await flush()
+            }
+            expect(app.calls.filter(call => call.method === 'turn/start')).toHaveLength(1)
+          } else if (action === 'rejected-archive') {
+            await expect(peer.call({ method: 'thread/archive', params: { threadId } }))
+              .rejects.toMatchObject({ code: 'CODEX_UPSTREAM_ERROR' })
+            expect(releases()).toHaveLength(0)
+            await peer.closeAll()
+          } else if (action === 'disconnect') await peer.closeAll()
+          else await peer.call({ method: action === 'archive' ? 'thread/archive' : 'thread/unsubscribe', params: { threadId } })
+          expect(releases()).toHaveLength(1)
+          expect(app.calls.filter(call => call.method === 'thread/start')).toHaveLength(1)
+        } finally { await domain.close(); vi.restoreAllMocks() }
+      },
+    })), cleanupScenario1)
   })
 
   it('releases only the last idle subscription across streams, peers, and explicit unsubscribe', async () => {
