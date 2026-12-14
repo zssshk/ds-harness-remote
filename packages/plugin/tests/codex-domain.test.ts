@@ -26,6 +26,8 @@ import {
   CodexAppServerError,
 } from '../src/codex/app-server.js'
 import { CodexRemoteDomain, codexBinaryCandidates, codexBinaryCandidatesAsync } from '../src/codex/domain.js'
+import { CodexWorkspaceAuthorityService } from '../src/codex/workspace-authority.js'
+import { HostAttentionTracker } from '../src/attention-tracker.js'
 import { BackendProbeCache } from '../src/acp/backend-probe-cache.js'
 import type { SafeLogger } from '../src/logging.js'
 import { RpcError } from '../src/safe-error.js'
@@ -3568,6 +3570,126 @@ describe('CodexRemoteDomain', () => {
     })), cleanupScenario1)
   })
 
+  it('routes V2 activity to the child and silently renames running, approval and unread items', async () => {
+    const { root } = await directories()
+    const app = new FakeAppServer(root)
+    const digest = vi.fn()
+    const tracker = new HostAttentionTracker({ onDigest: digest, normalTurnMinMs: 0 })
+    const domain = new CodexRemoteDomain({ enabled: true, binary: 'codex' }, logger(), () => app, [], undefined, undefined, 60, tracker)
+    const threadId = 'child'
+    const activity = { type: 'subAgentActivity', agentThreadId: threadId, agentPath: '/root/review/api' }
+    const notify = (method: string, params: unknown) => app.emit({ kind: 'notification', method, params })
+    const items = () => tracker.list().items
+    await domain.start()
+    try {
+      notify('item/started', { threadId: 'parent', item: activity })
+      await flush()
+      expect(items()).toEqual([])
+      notify('turn/started', { threadId, turn: { id: 'turn' } })
+      app.emit({ kind: 'request', id: 91, method: 'item/fileChange/requestApproval', params: { threadId } })
+      await flush()
+      expect(items().map(item => item.status).sort()).toEqual(['running', 'waiting_approval'])
+      expect(items().every(item => item.sessionId === 'codex:child' && item.sessionTitle === 'api')).toBe(true)
+      expect(app.calls.some(call => call.method === 'thread/read')).toBe(false)
+      expect(digest).toHaveBeenCalledTimes(1)
+
+      notify('thread/name/updated', { threadId, threadName: 'Renamed' })
+      await flush()
+      const revision = tracker.list().revision
+      notify('item/completed', { threadId: 'parent', item: activity })
+      await flush()
+      expect(tracker.list().revision).toBe(revision)
+      expect(items().map(item => item.sessionTitle)).toEqual(['Renamed', 'Renamed'])
+      expect(digest).toHaveBeenCalledTimes(1)
+
+      notify('serverRequest/resolved', { threadId, requestId: 91 })
+      notify('turn/completed', { threadId, turn: { id: 'turn', status: 'completed' } })
+      await flush()
+      const before = digest.mock.calls.length
+      notify('thread/name/updated', { threadId, threadName: 'Final' })
+      await flush()
+      expect(items()).toMatchObject([{ status: 'completed_unread', sessionTitle: 'Final' }])
+      expect(digest).toHaveBeenCalledTimes(before)
+    } finally {
+      await domain.close()
+      await tracker.close()
+    }
+  })
+
+  it('recovers missing V2 activity without blocking approvals or trusting stale or out-of-scope reads', async () => {
+    const cases = [
+      ['missing', 'review_api'],
+      ['partial', 'review_api'],
+      ['late-activity', 'late'],
+      ['rename', 'Renamed'],
+      ['closed', undefined],
+      ['disabled', undefined],
+      ['outside', undefined],
+      ['v1', undefined],
+      ['invalid-path', undefined],
+    ] as const
+    await runScenarios(cases.map(([name, title]) => ({
+      name,
+      run: async () => {
+        const { root, outside } = await directories()
+        const app = new FakeAppServer(root)
+        const call = app.call.bind(app)
+        let release!: () => void
+        const gate = new Promise<void>(resolve => { release = resolve })
+        const read = vi.fn(async () => {
+          await gate
+          const path = name === 'v1' ? null : name === 'invalid-path' ? '/root/../private' : '/root/review_api'
+          return { thread: {
+            id: 'child', cwd: name === 'outside' ? outside : root, preview: 'preview', agentNickname: 'Nickname',
+            name: name === 'rename' ? 'Stale' : null,
+            source: { subAgent: { thread_spawn: { agent_path: path } } },
+          } }
+        })
+        const tracker = new HostAttentionTracker()
+        const updated = vi.spyOn(tracker, 'onSessionTitleChanged')
+        const domain = new CodexRemoteDomain({ enabled: true, binary: 'codex' }, logger(), () => app, [], undefined, undefined, 60, tracker)
+        const threadId = 'child'
+        const notify = (method: string, params: unknown) => app.emit({ kind: 'notification', method, params })
+        await domain.start()
+        const getGoal = () => domain.call('peer', { method: 'thread/goal/get', params: { threadId } })
+        const lookup = vi.spyOn(CodexWorkspaceAuthorityService.prototype, 'readKnownThread')
+        try {
+          if (name === 'partial') await getGoal() // only cwd is known
+          vi.spyOn(app, 'call').mockImplementation((method, params) =>
+            method === 'thread/read' ? read() : call(method, params))
+          notify('turn/started', { threadId, turn: { id: 'turn' } })
+          app.emit({ kind: 'request', id: 92, method: 'item/fileChange/requestApproval', params: { threadId } })
+          await vi.waitFor(() => expect(read).toHaveBeenCalledOnce())
+          expect(app.call).toHaveBeenCalledWith('thread/read', { threadId, includeTurns: false }, undefined)
+          expect(tracker.list().items.map(item => item.status).sort()).toEqual(['running', 'waiting_approval'])
+          if (name === 'late-activity') notify('item/completed', {
+            threadId: 'parent', item: { type: 'subAgentActivity', agentThreadId: threadId, agentPath: '/root/late' },
+          })
+          const pending = lookup.mock.results.at(-1)!.value as Promise<unknown>
+          const sharedRead = name === 'rename' ? getGoal() : undefined
+          if (name === 'rename') notify('thread/name/updated', { threadId, threadName: 'Renamed' })
+          if (name === 'closed') notify('thread/closed', { threadId })
+          if (name === 'disabled') await domain.reconfigure({ enabled: false, binary: 'codex' })
+          await flush()
+          release()
+          await Promise.allSettled([pending])
+          await sharedRead
+          expect(read).toHaveBeenCalledOnce()
+          expect(updated).toHaveBeenCalledTimes(title === undefined ? 0 : 1)
+          const expected = title ?? 'codex:child'
+          expect(tracker.list().items.map(item => item.sessionTitle)).toEqual(
+            name === 'closed' || name === 'disabled' ? [] : [expected, expected],
+          )
+        } finally {
+          release()
+          lookup.mockRestore()
+          await domain.close()
+          await tracker.close()
+        }
+      },
+    })), cleanupScenario1)
+  })
+
   it('expires stale approvals inside inbound requests without deadlocking thread/closed on the same thread', async () => {
     const { root, outside } = await directories()
     const app = new FakeAppServer(root, outside)
@@ -4128,6 +4250,61 @@ describe('codexBinaryCandidates', () => {
             expect(domainB.isAvailable()).toBe(true)
             await domainB.close()
           }
+        },
+      },
+      {
+        name: 'cached CODEX_BINARY_UNAVAILABLE revalidates once the binary becomes resolvable',
+        run: async () => {
+          const dir = await mkdtemp(join(tmpdir(), 'dsh-codex-probe-revalidate-'))
+          cleanup.push(dir)
+          const cacheFile = join(dir, 'backend-probe-cache.json')
+          const { root } = await directories()
+          const binaryName = process.platform === 'win32' ? 'codex.cmd' : 'codex'
+          const binaryPath = join(dir, 'installed', binaryName)
+          const makeDomain = (createAppServer: ConstructorParameters<typeof CodexRemoteDomain>[2]) => new CodexRemoteDomain(
+            { enabled: true, binary: binaryPath },
+            logger(),
+            createAppServer,
+            [10],
+            undefined,
+            30_000,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            new BackendProbeCache(cacheFile),
+          )
+          const missing = new FakeAppServer(root)
+          missing.start = vi.fn(async () => {
+            throw new CodexAppServerError('CODEX_BINARY_UNAVAILABLE', 'missing binary')
+          })
+          const create1 = vi.fn(() => missing)
+          const domain1 = makeDomain(create1)
+          await domain1.start()
+          expect(create1).toHaveBeenCalledTimes(1)
+          expect(domain1.status()).toMatchObject({ state: 'unavailable', error: 'CODEX_BINARY_UNAVAILABLE' })
+          await domain1.close()
+
+          // Still missing: the cached entry is honored and spawn is not attempted.
+          const create2 = vi.fn(() => new FakeAppServer(root))
+          const domain2 = makeDomain(create2)
+          await domain2.start()
+          expect(create2).not.toHaveBeenCalled()
+          expect(domain2.status()).toMatchObject({ state: 'unavailable', error: 'CODEX_BINARY_UNAVAILABLE' })
+          await domain2.close()
+
+          // Install the binary at the already-configured location. The probe
+          // fingerprint (command/args/PATH) is unchanged, so only the
+          // resolvability revalidation can bust the cached failure.
+          await mkdir(join(dir, 'installed'), { recursive: true })
+          await writeFile(binaryPath, process.platform === 'win32' ? '@exit /b 0\r\n' : '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+
+          const create3 = vi.fn(() => new FakeAppServer(root))
+          const domain3 = makeDomain(create3)
+          await domain3.start()
+          expect(create3).toHaveBeenCalledTimes(1)
+          expect(domain3.isAvailable()).toBe(true)
+          await domain3.close()
         },
       },
       {
