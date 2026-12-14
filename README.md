@@ -8,6 +8,8 @@
   <a href="docs/README.zh.md">中文</a>
   &nbsp;·&nbsp;
   <a href="docs/README.ja.md">日本語</a>
+  &nbsp;·&nbsp;
+  <a href="docs/README.pt-BR.md">Português</a>
 </p>
 
 <p align="center">
@@ -109,6 +111,8 @@ After installing the ds-harness-remote plugin in DSH Go on your phone, you can a
 4. Select an online Host, then choose an existing workspace or browse remote directories to open one.
 
 By default, Remote uses this project's hosted Server at [https://dsh.r2049.cn](https://dsh.r2049.cn).
+
+If you’re outside Asia, you can also use [https://ds-harness-remote.com](https://ds-harness-remote.com).
 
 For self-hosting, use the repository's [minimal Server](apps/server/README.md). The current version includes WebRTC LAN/P2P/TURN coordination (TURN requires your own coturn deployment) and an encrypted Relay Server, but does not provide the full hosted Remote Web experience.
 
