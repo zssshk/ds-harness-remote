@@ -9,7 +9,7 @@ Cursor、Antigravity、Pi、OpenCode、Claude、Hermes、Kimi、Copilot 使用�
 3. 开启所需后端并保存。配置热生效，仅更新变化的后端，无需重启整个 DSH；CLI 可发现不代表已登录或协议就绪。
 4. 在 Client 登录同账号，选择在线 Host，再选择已就绪的后端工作区。Desktop 与 Android 使用现有工作区/会话界面。
 
-Codex 默认开启，Cursor 默认关闭；AGY 以 Host 配置为准。未就绪的后端不能自动替换为其他后端。
+Codex、AGY、Kimi、Copilot 默认开启，Cursor、Hermes 默认关闭。未就绪的后端不能自动替换为其他后端。
 工作目录须在 Host 上已存在；Codex 新增 Project 仅注册真实目录，不创建目录或写入 Harness 存储。
 
 | 后端 | Host 接入 | 使用范围 |
@@ -127,7 +127,7 @@ acp:
 
 ### Kimi Code（Moonshot AI）
 
-Host 注册后端 ID 为 `kimi`，默认**关闭**（未安装 Kimi Code 的 Host 不会被触发拉起），默认命令 `kimi`、参数 `["acp"]`（探测 `~/.kimi-code/bin/kimi`、`~/.local/bin/kimi` 等安装路径与系统 `PATH`）。
+Host 注册后端 ID 为 `kimi`，默认**开启**（未安装 Kimi Code 的 Host 仅标记为不可用，不影响其他后端拉起），默认命令 `kimi`、参数 `["acp"]`（探测 `~/.kimi-code/bin/kimi`、`~/.local/bin/kimi` 等安装路径与系统 `PATH`）。
 
 在 Host 的 **Remote 设置 → 更多 Coding Agent → Kimi** 中点击 **安装配置**，会先扫描本机已有 CLI。找不到时通过 npm 全局安装官方包 `@moonshot-ai/kimi-code`，找到可执行文件后保存其绝对路径并启用后端。
 
@@ -150,7 +150,7 @@ acp:
 
 ### GitHub Copilot CLI
 
-Host 注册后端 ID 为 `copilot`，默认**关闭**（未安装 GitHub Copilot CLI 的 Host 不会被触发拉起），默认命令 `copilot`、参数 `["--acp"]`（探测 `~/.local/bin/copilot`、npm 全局路径、`WinGet` 常见路径与系统 `PATH`）。
+Host 注册后端 ID 为 `copilot`，默认**开启**（未安装 GitHub Copilot CLI 的 Host 仅标记为不可用，不影响其他后端拉起），默认命令 `copilot`、参数 `["--acp"]`（探测 `~/.local/bin/copilot`、npm 全局路径、`WinGet` 常见路径与系统 `PATH`）。
 
 在 Host 的 **Remote 设置 → 更多 Coding Agent → Copilot** 中点击 **安装配置**，会先扫描本机已有 CLI。找不到时通过 npm 全局安装官方包 `@github/copilot`，找到可执行文件后保存其绝对路径并启用后端。
 
@@ -166,6 +166,7 @@ acp:
 ```
 
 - 认证与就绪分离：`copilot login` 或 Host BYOK 模型提供商配置由 Host 本机管理；Remote 在初始化时发送 `initialize`（主交互进程声明 `_meta["github.com/copilot"].interactive = true`，历史只读子进程不携带该标记），不发送 `authenticate`。由于 Copilot CLI 未登录时 `initialize` 与 `session/list`（返回 `[]`）仍会成功，诊断在会话创建/加载/发送成功前保持 `authStatus: "unknown"`，仅在 `session/new` / `session/load` / `session/fork` / `session/prompt` 或 `history()` 成功时确认 `authenticated`；当上游返回 JSON-RPC 鉴权/BYOK 错误时转为 `auth_required`（注意 Copilot CLI 1.0.128 若将本地 provider 报错作为普通 `agent_message_chunk` + `end_turn` 返回而非 JSON-RPC error，则不会触发 `auth_required`）。`_meta["terminal-auth"].args` 会经主机路径与凭据参数脱敏后上报，`command` 原始路径不上送。
+- 新建会话的历史：Copilot 主进程拒绝重复加载已打开的会话，独立进程也可能找不到空会话。Host 仅对当前进程通过 `session/new` 新建的会话返回空历史，并从主进程读取模型、模式和命令。首轮生成期间由实时流提供消息。首次发给 CLI 的 `session/prompt` 结束后（含失败或取消），恢复独立进程读取，保留上游错误。分叉和重新加载的会话始终走正常历史读取流程。
 - 模型、推理强度与模式：通过 `configOptions`（`model`、`thought_level` / `reasoning_effort`、`mode`，当 `configOptions` 无模型列表时兼容 `models` 回退）提供与确认切换；`#autopilot` / `autopilot` 模式会被过滤并拒绝切换。若已有会话加载或分叉时处于 `#autopilot` 或 `allow_all != "off"`，主交互客户端会按 fail-closed 策略先重置为安全模式再关闭 `allow_all`，上游未确认即抛出 `COPILOT_UNSAFE_SESSION_STATE`；只读 `history()` 子进程不会修改磁盘上的会话状态。
 - 审批、斜杠命令与图片：通过 `session/request_permission` 做单次允许/拒绝（不开启 `allow_all` 与只读 shell 自动批准）；高风险斜杠命令（`autopilot`、`allow-all`、`allow_all`、`permissions`、`add-dir`、`cwd`、`sandbox`、`yolo`）会从 `available_commands_update` 菜单中过滤并在 `session/prompt` 层以 `METHOD_NOT_ALLOWED` 拦截；当前 v1 仅开放文本交互，不包含在多模态图片白名单内。
 - 直接 Files/Terminal 使用 Host 共享 ACP workspace tools，受可信 cwd、连接归属、路径隔离与终端开关约束。
