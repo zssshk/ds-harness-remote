@@ -469,7 +469,7 @@ async function activate(
         })
       }
       const lendingFactory = modelShareEnabled
-        ? (deviceId: string) => {
+        ? (deviceId: string, localHostId?: string) => {
             const llm = ctx.get('llm', false) as LlmLike | undefined
             if (llm === undefined) return undefined
             const host = new ModelShareHost(
@@ -479,6 +479,7 @@ async function activate(
               deviceId,
               lendingConcurrency,
               isHostControlAllowed,
+              localHostId,
             )
             // Track it so disabling lending can revoke streams already running,
             // and drop it again when the connection closes so the registry only
@@ -513,11 +514,6 @@ async function activate(
           const attachments = (safeGetService(ctx, 'attachments') ?? safeGetService(rootContext(ctx), 'attachments')) as
             { fileHostPath?(ref: MessageFileAttachment): string | undefined } | undefined
           return attachments?.fileHostPath?.(ref)
-        },
-        () => {
-          const presets = (safeGetService(ctx, 'permissionPresets') ?? safeGetService(rootContext(ctx), 'permissionPresets')) as
-            { resolve?(name: string): { sandbox?: string } } | undefined
-          return presets?.resolve?.('danger-full-access')?.sandbox === 'danger-full-access'
         },
         // Lending factory for this Host connection.
         lendingFactory,

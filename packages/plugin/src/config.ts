@@ -24,6 +24,8 @@ export interface Config {
   remoteTools?: { enabled?: boolean }
   /** Where the Desktop client shows the Remote entry: beside Settings or in the account row. */
   sidebar?: { entry?: SidebarEntryStyle }
+  /** Desktop completion and failure alerts while a Remote Host stays connected. */
+  notifications?: { enabled?: boolean }
   hostControl?: { enabled?: boolean }
   loopback?: { ports?: number[] }
   forceRelay?: boolean
@@ -109,6 +111,7 @@ export interface ResolvedConfig {
   terminal: { enabled: boolean }
   remoteTools?: { enabled: boolean }
   sidebar: { entry: SidebarEntryStyle }
+  notifications?: { enabled: boolean }
   hostControl?: { enabled: boolean }
   loopback: { ports: number[] }
   codex: ResolvedCodexConfig
@@ -142,6 +145,7 @@ export const entryConfigSchema: s<Config> = s.object({
   terminal: s.object({ enabled: s.boolean() }),
   remoteTools: s.object({ enabled: s.boolean() }),
   sidebar: s.object({ entry: s.union(['standard', 'compact'] as const) }),
+  notifications: s.object({ enabled: s.boolean() }),
   hostControl: s.object({ enabled: s.boolean() }),
   loopback: s.object({ ports: s.array(s.number()) }),
   forceRelay: s.boolean(),
@@ -203,6 +207,7 @@ const configSchema = z.object({
   terminal: z.object({ enabled: z.boolean().optional() }).strict().optional(),
   remoteTools: z.object({ enabled: z.boolean().optional() }).strict().optional(),
   sidebar: z.object({ entry: z.enum(['standard', 'compact']).optional() }).strict().optional(),
+  notifications: z.object({ enabled: z.boolean().optional() }).strict().optional(),
   hostControl: z.object({ enabled: z.boolean().optional() }).strict().optional(),
   loopback: z.object({ ports: z.array(z.number().int().min(1024).max(65535)).max(16).optional() }).strict().optional(),
   forceRelay: z.boolean().optional(),
@@ -256,6 +261,7 @@ export function resolveConfig(input: ConfigInput = {}, env: NodeJS.ProcessEnv = 
     terminal: { enabled: parsed.terminal?.enabled ?? (env.DSH_REMOTE_TERMINAL_ENABLED === undefined || env.DSH_REMOTE_TERMINAL_ENABLED === 'true') },
     remoteTools: { enabled: parsed.remoteTools?.enabled ?? true },
     sidebar: { entry: parsed.sidebar?.entry ?? DEFAULT_SIDEBAR_ENTRY },
+    notifications: { enabled: parsed.notifications?.enabled ?? true },
     loopback: { ports: [...new Set(parsed.loopback?.ports ?? [])] },
     forceRelay: parsed.forceRelay ?? false,
     detachedApprovalGraceSec: clampDetachedApprovalGraceSec(parsed.detachedApprovalGraceSec),
@@ -277,10 +283,10 @@ export function resolveConfig(input: ConfigInput = {}, env: NodeJS.ProcessEnv = 
     },
     acp: {
       enabled: acpEnabled,
-      backends: [...new Set(['codex', 'cursor', 'antigravity', 'pi', 'claude', 'opencode', 'hermes', 'kimi', ...(parsed.acp?.backends?.map(item => item.id) ?? [])])].map(id => {
+      backends: [...new Set(['codex', 'cursor', 'antigravity', 'pi', 'claude', 'opencode', 'hermes', 'kimi', 'copilot', ...(parsed.acp?.backends?.map(item => item.id) ?? [])])].map(id => {
         const configured = parsed.acp?.backends?.find(item => item.id === id)
         const legacy = parsed.acp?.backend === id ? parsed.acp : undefined
-        const defaults: Record<string, string> = { codex: 'codex', cursor: 'agent', antigravity: 'agy', pi: 'pi-acp', claude: 'claude-agent-acp', opencode: 'opencode', hermes: 'hermes', kimi: 'kimi' }
+        const defaults: Record<string, string> = { codex: 'codex', cursor: 'agent', antigravity: 'agy', pi: 'pi-acp', claude: 'claude-agent-acp', opencode: 'opencode', hermes: 'hermes', kimi: 'kimi', copilot: 'copilot' }
         const cursorCommand = id === 'codex' ? parsed.codex?.binary : id === 'cursor'
           ? parsed.cursor?.binary ?? env.DSH_REMOTE_CURSOR_BINARY ?? env.DSH_REMOTE_ACP_BINARY
           : undefined
@@ -288,12 +294,12 @@ export function resolveConfig(input: ConfigInput = {}, env: NodeJS.ProcessEnv = 
         return {
           id,
           enabled: configured?.enabled ?? legacy?.enabled
-            // Hermes and Kimi opt in explicitly: a Host without them installed must not spawn them by default.
+            // Hermes, Kimi, and Copilot opt in explicitly: a Host without them installed must not spawn them by default.
             ?? (id === 'codex' ? codexEnabled : id === 'cursor' ? cursorEnabled : id === 'pi' ? true : id === 'claude' ? true
-              : id === 'opencode' ? true : id === 'hermes' || id === 'kimi' ? false : parsed.acp !== undefined),
+              : id === 'opencode' ? true : id === 'hermes' || id === 'kimi' || id === 'copilot' ? false : parsed.acp !== undefined),
           command: configured?.command ?? legacy?.command ?? cursorCommand ?? defaults[id] ?? id,
           args: id === 'codex' ? ['app-server'] : configured?.args ?? legacy?.args
-            ?? (id === 'pi' || id === 'claude' ? [] : ['acp']),
+            ?? (id === 'pi' || id === 'claude' ? [] : id === 'copilot' ? ['--acp'] : ['acp']),
           ...(cwd === undefined ? {} : { cwd }),
         }
       }),

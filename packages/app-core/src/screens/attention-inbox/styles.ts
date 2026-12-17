@@ -177,7 +177,7 @@ export function createStyles(colors: ThemeColors) {
       borderTopColor: colors.separator,
     },
     dropdownOptionSelected: {
-      backgroundColor: colors.surfaceStrong,
+      backgroundColor: colors.primarySoft,
     },
     dropdownMenuDot: {
       width: 7,
@@ -204,6 +204,7 @@ export function createStyles(colors: ThemeColors) {
       flexShrink: 1,
     },
     dropdownOptionTitleSelected: {
+      color: colors.primaryStrong ?? colors.primary,
       fontWeight: '700',
     },
     dropdownOptionDetail: {
@@ -317,11 +318,22 @@ export function createStyles(colors: ThemeColors) {
       gap: spacing.md,
     },
     sectionBlock: { gap: spacing.xs },
+    sectionHeaderRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      paddingHorizontal: spacing.xs,
+    },
     sectionHeader: {
       ...type.caption,
       color: colors.muted,
       fontWeight: '600',
-      paddingHorizontal: spacing.xs,
+    },
+    sectionCountText: {
+      ...type.caption,
+      color: colors.muted,
+      fontWeight: '600',
+      fontVariant: ['tabular-nums'],
     },
     sectionCard: {
       backgroundColor: colors.grouped,
@@ -339,6 +351,12 @@ export function createStyles(colors: ThemeColors) {
       paddingHorizontal: spacing.md,
       paddingVertical: spacing.sm,
       gap: spacing.sm,
+    },
+    statusGlyphSlot: {
+      width: 28,
+      alignItems: 'center',
+      justifyContent: 'center',
+      flexShrink: 0,
     },
     rowBorder: {
       borderTopWidth: StyleSheet.hairlineWidth,
@@ -423,6 +441,7 @@ export function createStyles(colors: ThemeColors) {
       fontVariant: ['tabular-nums'],
     },
     rowTitle: { ...type.bodyStrong, fontSize: 15, color: colors.ink },
+    rowTitleFinished: { color: colors.muted },
     rowWorkspace: { ...type.caption, color: colors.muted },
     rowSummary: { ...type.small, fontSize: 13, color: colors.muted },
     emptyState: {

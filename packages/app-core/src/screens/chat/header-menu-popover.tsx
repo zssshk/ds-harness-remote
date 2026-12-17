@@ -65,6 +65,7 @@ export interface ChatHeaderMenuPopoverProps {
   sessionTitle: string
   sessionId: string
   workspaces: readonly WorkspaceView[]
+  sessionBlank: boolean
   sessionBackend?: WorkspaceView['backend']
   busy?: string
   connected: boolean
@@ -93,6 +94,7 @@ export function ChatHeaderMenuPopover({
   sessionTitle,
   sessionId,
   workspaces,
+  sessionBlank,
   sessionBackend,
   busy,
   connected,
@@ -140,11 +142,12 @@ export function ChatHeaderMenuPopover({
     workspace => (workspace.backend ?? 'harness') === (sessionBackend ?? 'harness'),
   )
 
+  const workspaceAction = sessionBlank ? strings.chat.addToWorkspace : strings.chat.newChatElsewhere
   const menuRows: MenuRowItem[] = [
     {
       key: 'add-to-workspace',
       icon: FolderPlus,
-      label: strings.chat.addToWorkspace,
+      label: workspaceAction,
       trailingChevron: true,
       onPress: () => onChangeView('workspace-from-menu'),
     },
@@ -269,7 +272,7 @@ export function ChatHeaderMenuPopover({
                         disabledStyle={styles.rowDisabled}
                         labelStyle={styles.rowLabel}
                         dangerLabelStyle={styles.rowLabelDanger}
-                        numberOfLines={1}
+                        numberOfLines={row.key === 'add-to-workspace' ? 2 : 1}
                         ellipsizeMode="tail"
                       />
                     </View>
@@ -292,8 +295,8 @@ export function ChatHeaderMenuPopover({
                     <ChevronLeft size={19} color={colors.ink} strokeWidth={2} />
                   </Pressable>
                 )}
-                <Text numberOfLines={1} style={styles.subviewTitle}>
-                  {activeView === 'workspace-from-menu' ? strings.chat.addToWorkspace : strings.chat.selectWorkspace}
+                <Text numberOfLines={2} style={styles.subviewTitle}>
+                  {activeView === 'workspace-from-menu' || !sessionBlank ? workspaceAction : strings.chat.selectWorkspace}
                 </Text>
                 {activeView === 'workspace-standalone' && (
                   <Pressable
@@ -342,7 +345,7 @@ export function ChatHeaderMenuPopover({
                       >
                         <Folder
                           size={18}
-                          color={isCurrent ? colors.ink : colors.muted}
+                          color={isCurrent ? colors.primary : colors.muted}
                           strokeWidth={1.9}
                         />
                         <View style={styles.wsCopy}>
@@ -440,7 +443,7 @@ const createStyles = (colors: ThemeColors) =>
       backgroundColor: colors.surfaceStrong,
     },
     rowDisabled: {
-      opacity: 0.4,
+      opacity: colors.outlineWidth > 0 ? 0.8 : 0.4,
     },
     rowLabel: {
       flex: 1,
@@ -483,7 +486,7 @@ const createStyles = (colors: ThemeColors) =>
       ...continuousRadius(16),
     },
     wsRowSelected: {
-      backgroundColor: colors.surfaceStrong,
+      backgroundColor: colors.primarySoft,
     },
     wsCopy: {
       flex: 1,
@@ -496,7 +499,7 @@ const createStyles = (colors: ThemeColors) =>
       color: colors.ink,
     },
     wsTitleSelected: {
-      color: colors.ink,
+      color: colors.primaryStrong ?? colors.primary,
       fontWeight: '600',
     },
     wsPath: {

@@ -69,6 +69,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   claudeAvailable: false,
   hermesAvailable: false,
   kimiAvailable: false,
+  copilotAvailable: false,
   customAcpBackends: [],
   workspaceCatalog: undefined,
   workspaces: [],
@@ -104,6 +105,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   language: getActiveLanguage(),
   compactHistory: false,
   themePreference: 'system',
+  highContrastPreference: 'system',
   chatAppearance: { ...DEFAULT_CHAT_APPEARANCE },
   activityDockMode: 'compact',
   quickPromptActionMode: 'fill',
@@ -194,6 +196,11 @@ export function sessionChatImageLoader(session: RemoteSession) {
       if (runtime.connectionGeneration !== generation || state.connection.phase !== 'connected'
         || runtime.connection.requireProxy() !== proxy
         || state.selectedSession?.sessionId !== session.sessionId) throw new Error('Image connection expired')
+      // Cached ACP images must not outlive the Host capability that allowed
+      // reading them in the first place.
+      if (isAcpManagedBackend(session.backend) && !hasAcpBackendFor(runtime.connection, session.backend)) {
+        throw new Error('Image attachment unavailable')
+      }
     },
     attachment: async (sessionId, image, signal) => {
       if (session.backend === 'codex') {
@@ -228,6 +235,9 @@ export function sessionChatImageLoader(session: RemoteSession) {
     },
     workspace: (path, signal) => {
       return loadWorkspacePreview(runtime.connection.requireSessionTools(session.sessionId), session.sessionId, path, 'image', signal)
+    },
+    statWorkspace: (path, signal) => {
+      return runtime.connection.requireSessionTools(session.sessionId).statFile(session.sessionId, path, signal)
     },
   })
 }

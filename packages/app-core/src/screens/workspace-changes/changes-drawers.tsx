@@ -1,4 +1,5 @@
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { ThemedTextInput } from '../../ui/themed-text-input'
 import { Check, MessageSquarePlus, Pencil, Send, Trash2, X } from 'lucide-react-native'
 import type { WorkspaceGitTurnSummary, WorkspaceGitTurnsResult } from '@ds-harness-remote/protocol'
 import { formatDiffLineAnchorLabel, type DiffReviewComment } from '../../lib/unified-diff'
@@ -128,7 +129,7 @@ export function ChangesDrawers({
                 })}
             </View>
 
-            <TextInput
+            <ThemedTextInput
               style={[
                 styles.commentInput,
                 {
@@ -382,8 +383,8 @@ export function ChangesDrawers({
                     style={({ pressed }) => [
                       styles.turnDrawerRow,
                       {
-                        backgroundColor: active ? colors.surfaceStrong : colors.background,
-                        borderColor: colors.separator,
+                        backgroundColor: active ? colors.primarySoft : colors.background,
+                        borderColor: active ? colors.primary : colors.separator,
                         borderWidth: active ? 1 : StyleSheet.hairlineWidth,
                       },
                       pressed && styles.pressed,
@@ -394,7 +395,7 @@ export function ChangesDrawers({
                         numberOfLines={1}
                         style={[
                           styles.turnDrawerRowTitle,
-                          { color: colors.ink },
+                          { color: active ? (colors.primaryStrong ?? colors.primary) : colors.ink },
                         ]}
                       >
                         {t.tools.changesTurnLabel(turn.turnIndex)}

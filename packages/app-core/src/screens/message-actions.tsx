@@ -188,6 +188,7 @@ export const MessageActions = memo(function MessageActions({ item, hideTime }: {
     }
   }, [])
 
+  const highContrast = colors.outlineWidth > 0
   const disabled = branchDisabled || item.streaming === true
   const report = () => Alert.alert(strings.messageActions.failed, useAppStore.getState().error ?? strings.messageActions.unavailable)
 
@@ -216,27 +217,26 @@ export const MessageActions = memo(function MessageActions({ item, hideTime }: {
 
   const branch = async () => {
     if (!supportsBranch) return
-    Alert.alert(strings.messageActions.branch, undefined, [
-      { text: strings.common.cancel, style: 'cancel' },
-      { text: strings.messageActions.branch, onPress: () => { void useAppStore.getState().forkChatMessage(item).then(ok => { if (!ok) report() }) } },
-    ])
+    const ok = await useAppStore.getState().forkChatMessage(item)
+    if (!ok) report()
   }
 
   const copyButton = (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={copied ? strings.messageActions.copied : strings.messageActions.copy}
+      accessibilityState={{ disabled: item.text.length === 0 }}
       disabled={item.text.length === 0}
       pointerEvents="box-only"
       hitSlop={actionHitSlop}
-      style={({ pressed }) => [styles.actionBtn, (pressed || !item.text.length) && styles.dimmed]}
+      style={({ pressed }) => [styles.actionBtn, (pressed || !item.text.length) && (highContrast ? { backgroundColor: colors.surfaceStrong } : styles.dimmed)]}
       onPress={handleCopy}
     >
       <Animated.View style={{ opacity: copyOpacity }}>
         {copied ? (
           <IconCheckOutline size={user ? 13 : 14} color={colors.muted} />
         ) : (
-          <IconCopyOutline size={user ? 13 : 14} color={user ? colors.subtle : colors.muted} />
+          <IconCopyOutline size={user ? 13 : 14} color={highContrast && !item.text.length ? colors.disabled : user ? colors.subtle : colors.muted} />
         )}
       </Animated.View>
     </Pressable>
@@ -289,10 +289,10 @@ export const MessageActions = memo(function MessageActions({ item, hideTime }: {
             disabled={disabled}
             hitSlop={actionHitSlop}
             pointerEvents="box-only"
-            style={({ pressed }) => [styles.actionBtn, (pressed || disabled) && styles.dimmed]}
+            style={({ pressed }) => [styles.actionBtn, (pressed || disabled) && (highContrast ? { backgroundColor: colors.surfaceStrong } : styles.dimmed)]}
             onPress={() => void branch()}
           >
-            <IconBranchOutline size={14} color={colors.muted} />
+            <IconBranchOutline size={14} color={highContrast && disabled ? colors.disabled : colors.muted} />
           </Pressable>
         )}
         {!botConversation && !pending && item.usage !== undefined && (

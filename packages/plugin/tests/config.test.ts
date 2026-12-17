@@ -24,6 +24,12 @@ describe('plugin config', () => {
     expect(resolveConfig({ remoteTools: { enabled: false } }, {}).remoteTools?.enabled).toBe(false)
   })
 
+  it('keeps Desktop task notifications enabled by default while allowing an explicit opt-out', () => {
+    expect(resolveConfig({}, {}).notifications?.enabled).toBe(true)
+    expect(resolveConfig({ notifications: { enabled: false } }, {}).notifications?.enabled).toBe(false)
+    expect(() => resolveConfig({ notifications: { enabled: true, extra: true } } as never)).toThrow()
+  })
+
   it('allows the default-on Codex domain to be disabled and rejects obsolete workspace filters', () => {
     expect(resolveConfig({ codex: { enabled: false } }, {})).toMatchObject({
       codex: { enabled: false, binary: 'codex' },
@@ -70,6 +76,17 @@ describe('plugin config', () => {
     expect(custom.acp?.backends.find(item => item.id === 'hermes')).toEqual({
       id: 'hermes', enabled: true, command: '/opt/hermes/bin/hermes-acp', args: [], cwd: '/srv/repo',
     })
+  })
+
+  it('registers the Copilot backend as an explicitly enabled standard ACP backend without duplicate entries', () => {
+    const off = resolveConfig({}, {})
+    expect(off.acp?.backends.find(item => item.id === 'copilot')).toMatchObject({ enabled: false, command: 'copilot', args: ['--acp'] })
+    const on = resolveConfig({ acp: { enabled: true, backends: [{ id: 'copilot', enabled: true }] } }, {})
+    expect(on.acp?.backends.find(item => item.id === 'copilot')).toMatchObject({ enabled: true, command: 'copilot', args: ['--acp'] })
+    const custom = resolveConfig({ acp: { enabled: true, backends: [{ id: 'copilot', enabled: true, command: '/opt/copilot/bin/copilot', args: ['--acp', '--stdio'], cwd: '/srv/repo' }] } }, {})
+    expect(custom.acp?.backends.filter(item => item.id === 'copilot')).toEqual([{
+      id: 'copilot', enabled: true, command: '/opt/copilot/bin/copilot', args: ['--acp', '--stdio'], cwd: '/srv/repo',
+    }])
   })
 
   it('allows HTTP on private networks while rejecting insecure public servers and embedded credentials', () => {

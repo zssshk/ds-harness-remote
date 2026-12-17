@@ -14,9 +14,9 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native'
+import { ThemedTextInput } from '../../ui/themed-text-input'
 import { Alert } from '../../ui/alert'
 import { SheetModal } from '../../ui/sheet'
 import * as Clipboard from 'expo-clipboard'
@@ -136,52 +136,68 @@ function renderPlainSearchRuns(
   })
 }
 
+const PRESENT_FILE_TOOL_NAMES = new Set(['present', 'present_files'])
+const FILE_WRITE_TOOL_NAMES = new Set(['write', 'write_file', 'write_to_file'])
+const FILE_EDIT_TOOL_NAMES = new Set(['edit', 'edit_file', 'patch', 'replace_file_content', 'multi_replace_file_content'])
+const toolArgumentCache = new WeakMap<ToolActivity, Record<string, unknown> | null>()
+
+/** Parse one immutable tool item once; streaming rebuilds keep the previous item refs. */
+function parsedToolArguments(item: ToolActivity): Record<string, unknown> | null {
+  if (toolArgumentCache.has(item)) return toolArgumentCache.get(item) ?? null
+  let parsed: Record<string, unknown> | null = null
+  try {
+    const value: unknown = JSON.parse(item.arguments ?? '')
+    if (value !== null && typeof value === 'object' && !Array.isArray(value)) parsed = value as Record<string, unknown>
+  } catch {}
+  toolArgumentCache.set(item, parsed)
+  return parsed
+}
+
 export function collectEditedFiles(items: readonly ChatItem[]): PresentedFileItem[] {
   const files: PresentedFileItem[] = []
   const seen = new Set<string>()
   for (const item of items) {
-    if (item.kind !== 'tool' || item.state !== 'finished') continue
+    if (item.kind !== 'tool' || item.state !== 'finished' || !item.arguments) continue
     const name = (item.toolKey ?? item.toolName).toLowerCase()
-    if (!item.arguments) continue
-    try {
-      const args = JSON.parse(item.arguments) as Record<string, unknown>
-      if (name === 'present' || name === 'present_files') {
-        if (!Array.isArray(args.files)) continue
-        for (const entry of args.files) {
-          if (typeof entry !== 'object' || entry === null || typeof entry.path !== 'string' || !entry.path.trim()) continue
-          const path = entry.path.trim()
-          const file: PresentedFileItem = {
-            path,
-            action: 'presented',
-            description: typeof entry.description === 'string' ? entry.description : undefined,
-          }
-          const existing = files.findIndex(file => file.path === path)
-          if (existing >= 0) files[existing] = file
-          else files.push(file)
-          seen.add(path)
+    if (!PRESENT_FILE_TOOL_NAMES.has(name) && !FILE_WRITE_TOOL_NAMES.has(name)
+      && !FILE_EDIT_TOOL_NAMES.has(name) && name !== 'str_replace_editor') continue
+    const args = parsedToolArguments(item)
+    if (args === null) continue
+    if (PRESENT_FILE_TOOL_NAMES.has(name)) {
+      if (!Array.isArray(args.files)) continue
+      for (const entry of args.files) {
+        if (typeof entry !== 'object' || entry === null || typeof entry.path !== 'string' || !entry.path.trim()) continue
+        const path = entry.path.trim()
+        const file: PresentedFileItem = {
+          path,
+          action: 'presented',
+          description: typeof entry.description === 'string' ? entry.description : undefined,
         }
-        continue
+        const existing = files.findIndex(file => file.path === path)
+        if (existing >= 0) files[existing] = file
+        else files.push(file)
+        seen.add(path)
       }
-      let path: string | undefined
-      let action: 'created' | 'edited' = 'edited'
-      if (name === 'write' || name === 'write_file' || name === 'write_to_file') {
-        path = (args.file_path || args.path || args.filename || args.TargetFile) as string | undefined
-        action = 'created'
-      } else if (name === 'edit' || name === 'edit_file' || name === 'patch'
-        || name === 'replace_file_content' || name === 'multi_replace_file_content') {
-        path = (args.file_path || args.path || args.filename || args.TargetFile) as string | undefined
-        action = 'edited'
-      } else if (name === 'str_replace_editor') {
-        const cmd = args.command as string | undefined
-        if (cmd === 'view') continue // Read-only command does not modify files
-        path = (args.path || args.file_path) as string | undefined
-        action = cmd === 'create' ? 'created' : 'edited'
-      }
-      if (typeof path === 'string' && path.trim() && !seen.has(path.trim())) {
-        seen.add(path.trim())
-        files.push({ path: path.trim(), action })
-      }
-    } catch {}
+      continue
+    }
+    let path: string | undefined
+    let action: 'created' | 'edited' = 'edited'
+    if (FILE_WRITE_TOOL_NAMES.has(name)) {
+      path = (args.file_path || args.path || args.filename || args.TargetFile) as string | undefined
+      action = 'created'
+    } else if (FILE_EDIT_TOOL_NAMES.has(name)) {
+      path = (args.file_path || args.path || args.filename || args.TargetFile) as string | undefined
+      action = 'edited'
+    } else if (name === 'str_replace_editor') {
+      const cmd = args.command as string | undefined
+      if (cmd === 'view') continue // Read-only command does not modify files
+      path = (args.path || args.file_path) as string | undefined
+      action = cmd === 'create' ? 'created' : 'edited'
+    }
+    if (typeof path === 'string' && path.trim() && !seen.has(path.trim())) {
+      seen.add(path.trim())
+      files.push({ path: path.trim(), action })
+    }
   }
   return files
 }
@@ -287,6 +303,16 @@ const turnDiffChipStyles = StyleSheet.create({
   },
 })
 
+const botReplyPayloadCache = new WeakMap<ToolActivity, { value: ReturnType<typeof parseBotReplyPayload> }>()
+
+function cachedBotReplyPayload(item: ToolActivity): ReturnType<typeof parseBotReplyPayload> {
+  const hit = botReplyPayloadCache.get(item)
+  if (hit !== undefined) return hit.value
+  const value = parseBotReplyPayload(item.resultDetail?.text)
+  botReplyPayloadCache.set(item, { value })
+  return value
+}
+
 /** Only activity ranges fold; completing a turn must never hide spoken replies. */
 export const ChatProcessGroup = memo(function ChatProcessGroup({ items, turn, artifacts, updatedArtifacts, availableUiIds, busyAction, isTurnRunning = false, turnUsage, hiddenResponseItemId, searchHighlight, turnDiffs, onOpenTurnDiff, onApproval, onQuestion }: {
   items: ChatItem[]
@@ -343,7 +369,7 @@ export const ChatProcessGroup = memo(function ChatProcessGroup({ items, turn, ar
     let pending: ChatItem[] = []
     for (const item of segment.items) {
       const payload = item.kind === 'tool' && item.state === 'finished'
-        ? parseBotReplyPayload(item.resultDetail?.text) : undefined
+        ? cachedBotReplyPayload(item) : undefined
       if (!payload?.rows.length) { pending.push(item); continue }
       const groupRelay = item.kind === 'tool' && (item.toolKey ?? item.toolName) === 'group_relay'
       // A whole group relay is conversation content, not a visible tool step.
@@ -367,13 +393,16 @@ export const ChatProcessGroup = memo(function ChatProcessGroup({ items, turn, ar
   const hasGroupRelayReplies = segments.some(segment => segment.kind === 'botReplies' && segment.groupRelay)
   const hasToolSummary = segments.some(segment => segment.kind === 'activity'
     && segment.items.some(item => item.kind === 'tool'))
-  const label = end?.reason === 'stopped' ? zhCN.chatProcess.stopped
+  const harnessFailed = end?.reason === 'failed' && (backend ?? 'harness') === 'harness'
+  const label = harnessFailed ? zhCN.chat.turnFailed
+    : end?.reason === 'stopped' ? zhCN.chatProcess.stopped
     : end?.reason === 'failed' ? zhCN.chat.failed : zhCN.chat.completed
   // The failure detail is the evidence users report upstream, so it must be
   // long-press selectable/copyable like message prose, not plain Text (#985).
   const rawEndDetail = end?.reason !== 'completed' ? end?.detail : undefined
   const endDetail = rawEndDetail !== undefined && rawEndDetail.trim().length > 0 ? rawEndDetail : undefined
-  const endLabelText = endDetail ? `${label} · ${endDetail}` : label
+  const endLabel = harnessFailed ? <Text style={{ color: colors.danger }}>{label}</Text> : label
+  const endSuffix = endDetail ? ` · ${endDetail}` : ''
   const onFilePress = useWorkspaceFilePress()
   const editedFiles = useMemo(
     () => (hiddenResponseItemId !== undefined ? [] : collectEditedFiles(items)),
@@ -406,9 +435,9 @@ export const ChatProcessGroup = memo(function ChatProcessGroup({ items, turn, ar
   return <View style={styles.processGroup}>
     {end !== undefined && !(end.reason === 'completed' && (hasGroupRelayReplies || hasToolSummary)) && <View style={styles.turnProcessHeader}>
       {endDetail ? (
-        <SelectableText selectionText={endLabelText} style={styles.turnProcessLabel}>{endLabelText}</SelectableText>
+        <SelectableText selectionText={label + endSuffix} style={styles.turnProcessLabel}>{endLabel}{endSuffix}</SelectableText>
       ) : (
-        <Text style={styles.turnProcessLabel}>{label}</Text>
+        <Text style={styles.turnProcessLabel}>{endLabel}</Text>
       )}
     </View>}
     {segments.map((segment, index) => {
@@ -658,7 +687,7 @@ function ToolSemanticInlineContent({
       return (
         <View style={styles.toolCommandWrap}>
           <Text style={styles.toolCommandPrompt}>$</Text>
-          <Text style={styles.toolCommandText} numberOfLines={1}>{semantic.primaryTarget}</Text>
+          <Text style={styles.toolCommandText} numberOfLines={1} ellipsizeMode="middle">{semantic.primaryTarget}</Text>
         </View>
       )
     }
@@ -680,7 +709,7 @@ function ToolSemanticInlineContent({
           </Text>
         )}
         {semantic.secondaryContext !== undefined && (
-          <Text style={styles.toolSemanticSecondary} numberOfLines={1}>{semantic.secondaryContext}</Text>
+          <Text style={styles.toolSemanticSecondary} numberOfLines={1} ellipsizeMode="head">{semantic.secondaryContext}</Text>
         )}
       </View>
     )
@@ -693,7 +722,7 @@ function ToolSemanticInlineContent({
           {semantic.primaryTarget ?? semantic.actionLabel}
         </Text>
         {semantic.secondaryContext !== undefined && (
-          <Text style={styles.toolSemanticSecondary} numberOfLines={1}>{semantic.secondaryContext}</Text>
+          <Text style={styles.toolSemanticSecondary} numberOfLines={1} ellipsizeMode="head">{semantic.secondaryContext}</Text>
         )}
         {semantic.metaBadge !== undefined && (
           <Text style={styles.toolMetaInline}>{semantic.metaBadge}</Text>
@@ -710,7 +739,7 @@ function ToolSemanticInlineContent({
           {semantic.primaryTarget ?? semantic.actionLabel}
         </Text>
         {semantic.secondaryContext !== undefined && (
-          <Text style={styles.toolSemanticSecondary} numberOfLines={1}>{semantic.secondaryContext}</Text>
+          <Text style={styles.toolSemanticSecondary} numberOfLines={1} ellipsizeMode="head">{semantic.secondaryContext}</Text>
         )}
         {diff !== undefined && (
           <View style={styles.toolDiffGroup}>
@@ -794,7 +823,7 @@ function ActivityReasoningRow({ item }: { item: ChatMessage }) {
         style={styles.activityReasoningHeader}
         pressedStyle={styles.toolRowPressed}
       >
-        <ReasoningPulseIcon active={active} colors={colors} reduceMotion={reduceMotion} size={13.5} />
+        <View style={styles.toolTile}><ReasoningPulseIcon active={active} colors={colors} reduceMotion={reduceMotion} size={13.5} /></View>
         <Text style={[styles.reasoningLabel, active && styles.reasoningLabelActive]}>{label}</Text>
         {!expanded && preview.length > 0 && <Text style={styles.activitySeparator}>·</Text>}
         {!expanded && preview.length > 0 && <Text style={styles.reasoningPreview} numberOfLines={1}>{preview}</Text>}
@@ -805,6 +834,50 @@ function ActivityReasoningRow({ item }: { item: ChatMessage }) {
       </ToolDisclosureBody>
     </View>
   )
+}
+
+const COLLAPSED_TOOL_IMAGE_LIMIT = 4
+
+function sameItemReferences(a: readonly ChatItem[], b: readonly ChatItem[]): boolean {
+  if (a === b) return true
+  if (a.length !== b.length) return false
+  for (let index = 0; index < a.length; index += 1) {
+    if (a[index] !== b[index]) return false
+  }
+  return true
+}
+
+function sameOptionalReferenceSet(
+  a: ReadonlySet<string | undefined> | undefined,
+  b: ReadonlySet<string | undefined> | undefined,
+): boolean {
+  if (a === b) return true
+  if (a === undefined || b === undefined || a.size !== b.size) return false
+  for (const value of a) {
+    if (!b.has(value)) return false
+  }
+  return true
+}
+
+function collapsedToolImagePreviews(
+  items: readonly ChatItem[],
+  responseImages: ReadonlySet<string | undefined> | undefined,
+  limit: number,
+): { rows: { key: string; images: ChatImage[] }[]; hidden: number } {
+  const rows: { key: string; images: ChatImage[] }[] = []
+  let total = 0
+  let remaining = limit
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index]!
+    if (item.kind !== 'tool' || !item.images?.length) continue
+    const images = item.images.filter(image => !responseImages?.has(image.attachmentId ?? image.uri))
+    total += images.length
+    if (images.length === 0 || remaining <= 0) continue
+    const start = Math.max(0, images.length - remaining)
+    rows.push({ key: item.id, images: images.slice(start) })
+    remaining -= images.length - start
+  }
+  return { rows: rows.reverse(), hidden: Math.max(0, total - Math.min(total, limit)) }
 }
 
 export const ChatActivityGroup = memo(function ChatActivityGroup({ items, responseImages, closed, dense = false, busyAction, onApproval, onQuestion }: {
@@ -820,12 +893,21 @@ export const ChatActivityGroup = memo(function ChatActivityGroup({ items, respon
   const styles = useThemedStyles(createStyles)
   const reduceMotion = useReduceMotion()
   const [open, setOpen] = useState(false)
-  const waiting = items.filter(item => (item.kind === 'approval' || item.kind === 'question') && item.outcome === undefined)
+  const waiting = useMemo(
+    () => items.filter(item => (item.kind === 'approval' || item.kind === 'question') && item.outcome === undefined),
+    [items],
+  )
   const pending = waiting.length > 0
   const waitingIds = new Set(waiting.map(item => item.id))
   const scrollItems = pending ? items.filter(item => !waitingIds.has(item.id)) : items
   const expanded = pending || open
-  const tools = items.filter((item): item is ToolActivity => item.kind === 'tool')
+  const collapsedImages = useMemo(
+    () => (expanded
+      ? { rows: [], hidden: 0 }
+      : collapsedToolImagePreviews(items, responseImages, COLLAPSED_TOOL_IMAGE_LIMIT)),
+    [expanded, items, responseImages],
+  )
+  const tools = useMemo(() => items.filter((item): item is ToolActivity => item.kind === 'tool'), [items])
   const latestTool = tools.at(-1)
   const activeTool = closed ? undefined : tools.findLast(item => item.state === 'running')
   const runningReasoning = closed ? undefined : items.findLast(item => item.kind === 'message' && item.streamingPhase === 'reasoning')
@@ -861,22 +943,16 @@ export const ChatActivityGroup = memo(function ChatActivityGroup({ items, respon
   const commandPreview = focusSemantic?.archetype === 'terminal' || focusSemantic?.archetype === 'codeRun'
   const detail = focusTool !== undefined ? (commandPreview ? focusSemantic.primaryTarget : processDetail(focusTool))
     : runningReasoning && runningReasoning.kind === 'message' ? compactActivityText(runningReasoning.reasoning)?.slice(-160) : undefined
-  const focusStatus: ToolLifecycleState = focusTool === undefined
-    ? 'running'
-    : !closed && focusTool.state === 'running'
-      ? 'running'
-      : focusTool.state === 'failed'
-        ? 'failed'
-        : 'finished'
+  const focusRunning = !closed && focusTool?.state === 'running'
   const settledGroupIcon = completedSummary ? (
-    <CircleCheck size={15} color={colors.success} strokeWidth={1.9} />
+    <CircleCheck size={16} color={colors.success} strokeWidth={1.9} />
   ) : focusSemantic !== undefined ? (
-    renderToolSemanticIcon(focusSemantic.archetype, colors.muted, 14.5)
+    renderToolSemanticIcon(focusSemantic.archetype, colors.muted, 16)
   ) : (
-    <Sparkles size={14.5} color={colors.muted} strokeWidth={1.8} />
+    <Sparkles size={16} color={colors.muted} strokeWidth={1.8} />
   )
-  // Only surface one live preview row: the running tool, or thinking text
-  // when no tool has run yet. Finished steps stay folded.
+  // Only surface one live preview in the header: the running tool, or
+  // thinking text when no tool has run yet. Finished steps stay folded.
   const showPreview = !expanded && !pending && (
     (activeTool !== undefined && (focusSemantic !== undefined || detail !== undefined))
     || (focusTool === undefined && runningReasoning !== undefined && detail !== undefined)
@@ -913,26 +989,46 @@ export const ChatActivityGroup = memo(function ChatActivityGroup({ items, respon
         ]}
         pressedStyle={styles.reasoningHeaderPressed}
       >
-        <ToolLeadingGlyph
-          state={groupState}
-          archetype={focusSemantic?.archetype}
-          colors={colors}
+        <View style={styles.toolTile}>
+          <ToolLeadingGlyph
+            state={groupState}
+            archetype={focusSemantic?.archetype}
+            colors={colors}
+            reduceMotion={reduceMotion}
+            size={16}
+            settledIcon={settledGroupIcon}
+          />
+        </View>
+        <ToolLiveLabel
+          active={running}
           reduceMotion={reduceMotion}
-          size={15.5}
-          settledIcon={settledGroupIcon}
-        />
-        <ToolLiveLabel active={running} reduceMotion={reduceMotion} style={styles.processLabelWrap}>
+          accessibilityLiveRegion={showPreview ? 'polite' : undefined}
+          style={showPreview ? styles.processHeaderCopy : styles.processLabelWrap}
+        >
           <Text
             style={[
               styles.processLabel,
               groupState === 'running' && styles.processLabelActive,
               groupState === 'pending' && styles.processLabelPending,
+              showPreview && styles.processLabelCapped,
             ]}
             numberOfLines={1}
             ellipsizeMode="tail"
           >
             {label}
           </Text>
+          {showPreview && <Text style={styles.activitySeparator}>·</Text>}
+          {showPreview && (
+            <View style={styles.processDetailSlot}>
+              {focusSemantic !== undefined ? (
+                <ToolSemanticInlineContent semantic={focusSemantic} running={focusRunning} styles={styles} />
+              ) : (
+                <Text style={[styles.processDetailText, running && styles.processDetailTextActive]} numberOfLines={1}>
+                  {detail ?? labels.thinking.running}
+                </Text>
+              )}
+            </View>
+          )}
         </ToolLiveLabel>
         {showStepCounter && (
           <View style={styles.processCountPill}>
@@ -948,37 +1044,19 @@ export const ChatActivityGroup = memo(function ChatActivityGroup({ items, respon
             </Text>
           </View>
         )}
-        {!pending && <ToolDisclosureChevron expanded={expanded} reduceMotion={reduceMotion} color={colors.subtle} size={14} variant="down" />}
-      </ToolInteractivePressable>
-      {showPreview && (
-        <View style={styles.processCurrent} accessibilityLiveRegion="polite">
-          {focusStatus === 'failed' ? (
-            <X size={13.5} color={colors.danger} strokeWidth={2.2} />
-          ) : focusSemantic !== undefined ? (
-            renderToolSemanticIcon(focusSemantic.archetype, colors.muted, 13.5)
-          ) : (
-            <Sparkles size={13.5} color={colors.muted} strokeWidth={1.8} />
-          )}
-          <ToolLiveLabel active={focusStatus === 'running'} reduceMotion={reduceMotion} style={styles.processLabelWrap}>
-            {focusSemantic !== undefined ? (
-              <ToolSemanticInlineContent semantic={focusSemantic} running={focusStatus === 'running'} styles={styles} />
-            ) : (
-              <Text style={[styles.processCurrentText, styles.processCurrentTextActive]} numberOfLines={1}>
-                {detail ?? labels.thinking.running}
-              </Text>
-            )}
-          </ToolLiveLabel>
+        <View style={styles.processChevronSlot}>
+          {!pending && <ToolDisclosureChevron expanded={expanded} reduceMotion={reduceMotion} color={colors.subtle} size={14} variant="down" />}
         </View>
+      </ToolInteractivePressable>
+      {!expanded && collapsedImages.rows.map(row => <ChatImages key={row.key} images={row.images} tool />)}
+      {!expanded && collapsedImages.hidden > 0 && (
+        <Text style={[styles.pickerHint, { marginLeft: 48 }]}>+{collapsedImages.hidden}</Text>
       )}
-      {!expanded && items.map(item => {
-        if (item.kind !== 'tool' || !item.images?.length) return null
-        const images = item.images.filter(image => !responseImages?.has(image.attachmentId ?? image.uri))
-        return images.length ? <ChatImages key={item.id} images={images} tool /> : null
-      })}
       <ToolDisclosureBody expanded={expanded} reduceMotion={reduceMotion} style={[styles.processScroll, running && styles.processScrollActive]}>
         {scrollItems.length > 0 && (
           <View style={styles.processBody}>
             <View style={styles.processTimelineWrap}>
+              <View pointerEvents="none" style={styles.processTimelineLine} />
               {scrollItems.map(item => item.kind === 'message' && item.role === 'assistant' && !hasVisibleMessageText(item.text) && !item.images?.length
                 ? <ActivityReasoningRow key={item.id} item={item} />
                 : <ChatItemView key={item.id} item={item} compact={item.kind === 'tool'} busyAction={busyAction} onApproval={onApproval} onQuestion={onQuestion} />)}
@@ -989,6 +1067,11 @@ export const ChatActivityGroup = memo(function ChatActivityGroup({ items, respon
       </ToolDisclosureBody>
     </ToolLifecycleEntrance>
   )
+}, (prev, next) => {
+  if (prev.closed !== next.closed || prev.dense !== next.dense || prev.busyAction !== next.busyAction) return false
+  if (prev.onApproval !== next.onApproval || prev.onQuestion !== next.onQuestion) return false
+  if (!sameItemReferences(prev.items, next.items)) return false
+  return sameOptionalReferenceSet(prev.responseImages, next.responseImages)
 })
 
 export const ChatItemView = memo(function ChatItemView({ item, busyAction, compact, showActions, turnUsage, onApproval, onQuestion, artifacts, onSendPrompt, userBubble, searchHighlight }: {
@@ -1081,7 +1164,7 @@ function HeartbeatMessage({ text, body, palette, searchHighlight }: { text: stri
       <Text style={[styles.reasoningLabel, { color: activeColors.muted }]}>{expanded ? zhCN.chat.heartbeatCollapse : zhCN.chat.heartbeatExpand}</Text>
       {expanded ? <ChevronUp size={17} color={activeColors.muted} /> : <ChevronDown size={17} color={activeColors.muted} />}
     </Pressable>
-    {expanded && <Text selectable style={[styles.toolDetailCode, palette !== undefined && { color: activeColors.ink, backgroundColor: activeColors.toolSurface ?? activeColors.surfaceStrong }]}>{text}</Text>}
+    {expanded && <Text selectable selectionColor={activeColors.outlineWidth > 0 ? activeColors.selectionBg : undefined} style={[styles.toolDetailCode, palette !== undefined && { color: activeColors.ink, backgroundColor: activeColors.toolSurface ?? activeColors.surfaceStrong }]}>{text}</Text>}
   </View>
 }
 
@@ -1126,7 +1209,9 @@ function HandoffContextCard({
     : colors.surface
   const cardBorder = nestedContrastSurface
     ? palette.border
-    : palette.surfaceStrong
+    : colors.outlineWidth > 0
+      ? colors.separator
+      : palette.surfaceStrong
   const chipBg = nestedContrastSurface
     ? palette.surfaceStrong
     : colors.surfaceStrong
@@ -1185,7 +1270,7 @@ function HandoffContextCard({
       {expanded && (
         <View style={[styles.handoffCardBody, { borderTopColor: cardBorder, backgroundColor: bodyBg }]}>
           <ScrollView style={styles.handoffCardBodyScroll} nestedScrollEnabled showsVerticalScrollIndicator>
-            <Text selectable style={[styles.handoffCardBodyText, { color: palette.ink }]}>
+            <Text selectable selectionColor={palette.outlineWidth > 0 ? palette.selectionBg : undefined} style={[styles.handoffCardBodyText, { color: palette.ink }]}>
               {parsed.contextBody}
             </Text>
           </ScrollView>
@@ -1229,7 +1314,7 @@ function PagedUserText({
         activeLocalIndex: matchLoc !== undefined && matchLoc.page === page ? matchLoc.pageLocalActiveIndex : null,
       }
   return <View>
-    <SelectableText selectionText={slice} style={[styles.userMessageInlineText, { color: tint }]}>
+    <SelectableText selectionColor={palette.selectionBg} selectionText={slice} style={[styles.userMessageInlineText, { color: tint }]}>
       {renderPlainSearchRuns(slice, pageHighlight, `paged:${page}`, palette)}
     </SelectableText>
     <View style={styles.userTextPagination}>
@@ -1252,7 +1337,7 @@ function MessageBubble({ item, compact, showActions = true, turnUsage, artifacts
   onSendPrompt?: (text: string) => Promise<boolean>
   searchHighlight?: SearchHighlightState
 }) {
-  const { colors, appearance } = useTheme()
+  const { colors, appearance, highContrast } = useTheme()
   const styles = useThemedStyles(createStyles)
   const fallbackFilePress = useWorkspaceFilePress()
   const turnDiffCtx = useContext(TurnDiffContext)
@@ -1329,7 +1414,7 @@ function MessageBubble({ item, compact, showActions = true, turnUsage, artifacts
     const showBubbleContent = hasBubbleText || showImages
     const solidText = colors.onPrimary ?? colors.white
     const isSolid = !userBubble && appearance.bubbleStyle === 'solid'
-    const userPalettes = getUserBubblePalettes(colors)
+    const userPalettes = getUserBubblePalettes(colors, highContrast)
     const activePalette = userBubble ? userPalettes.bubble : isSolid ? userPalettes.solid : userPalettes.soft
     const pagedBody = displayBody.length > USER_MESSAGE_INLINE_LIMIT
       ? <PagedUserText key={item.id} text={displayBody} tint={activePalette.ink} palette={activePalette} searchHighlight={searchHighlight} />
@@ -1383,7 +1468,7 @@ function MessageBubble({ item, compact, showActions = true, turnUsage, artifacts
               ))}
               {hasVisibleMessageText(displayBody) && (
                 pagedBody ?? (
-                  <SelectableText selectionText={displayBody} style={[styles.userMessageInlineText, userBubble && { color: colors.onInverse }, isSolid && { color: solidText }]}>
+                  <SelectableText selectionColor={activePalette.selectionBg} selectionText={displayBody} style={[styles.userMessageInlineText, userBubble && { color: colors.onInverse }, isSolid && { color: solidText }]}>
                     {renderPlainSearchRuns(displayBody, searchHighlight, `uquotes:${item.id}`, activePalette)}
                   </SelectableText>
                 )
@@ -1504,8 +1589,8 @@ function ToolRow({ item: original }: { item: ToolActivity; compact: boolean }) {
     ? semantic.primaryTarget ?? semantic.actionLabel : semantic.actionLabel
   const hasDetail = (item.callDetail !== undefined || item.resultDetail !== undefined || item.remoteDetail !== undefined)
   const settledIcon = item.toolName === 'todo_write' || (item.toolKey ?? '').endsWith('todo_write')
-    ? <IconChecklistOutline size={14} color={colors.muted} />
-    : renderToolSemanticIcon(semantic.archetype, colors.muted, 14)
+    ? <IconChecklistOutline size={16} color={colors.muted} />
+    : renderToolSemanticIcon(semantic.archetype, colors.muted, 16)
   const sheetTitle = semantic.primaryTarget ?? semantic.actionLabel
   const sheetSubtitle = [
     semantic.primaryTarget !== undefined ? semantic.actionLabel : undefined,
@@ -1525,7 +1610,9 @@ function ToolRow({ item: original }: { item: ToolActivity; compact: boolean }) {
     >
       <ToolInteractivePressable
         accessibilityRole={hasDetail ? 'button' : undefined}
-        accessibilityLabel={hasDetail ? zhCN.chat.toolExpand(name) : undefined}
+        accessibilityLabel={failed
+          ? hasDetail ? `${zhCN.chat.toolExpand(name)} · ${stateText}` : stateText
+          : hasDetail ? zhCN.chat.toolExpand(name) : undefined}
         disabled={!hasDetail}
         reduceMotion={reduceMotion}
         onPress={() => {
@@ -1536,28 +1623,24 @@ function ToolRow({ item: original }: { item: ToolActivity; compact: boolean }) {
         style={styles.toolRow}
         pressedStyle={hasDetail ? styles.toolRowPressed : undefined}
       >
-        <ToolLeadingGlyph
-          state={item.state}
-          archetype={semantic.archetype}
-          colors={colors}
-          reduceMotion={reduceMotion}
-          size={14.5}
-          settledIcon={settledIcon}
-        />
+        <View style={styles.toolTile}>
+          <ToolLeadingGlyph
+            state={item.state}
+            archetype={semantic.archetype}
+            colors={colors}
+            reduceMotion={reduceMotion}
+            size={16}
+            settledIcon={settledIcon}
+          />
+        </View>
         <ToolLiveLabel active={running} reduceMotion={reduceMotion} style={styles.toolCopy}>
           <ToolSemanticInlineContent semantic={semantic} running={running} styles={styles} />
         </ToolLiveLabel>
         <View style={styles.toolStateGroup}>
-          {failed && (
-            <View style={styles.toolFailedPill}>
-              <Text style={styles.toolFailed}>{stateText}</Text>
-            </View>
-          )}
-          {!running && !failed && !hasDetail && (
-            <Check size={12.5} color={colors.success} strokeWidth={2.2} />
-          )}
-          {hasDetail && (
-            <ChevronRight size={13.5} color={colors.subtle} strokeWidth={1.9} />
+          {hasDetail ? (
+            <ChevronRight size={15} color={colors.subtle} strokeWidth={1.9} />
+          ) : (
+            <View style={styles.toolTrailingSpacer} />
           )}
         </View>
       </ToolInteractivePressable>
@@ -1653,11 +1736,11 @@ export function ChatImages({ images, alignEnd = false, tool = false }: { images:
 }
 
 function ToolDetailView({ label, detail }: { label: string; detail: ToolDisplayDetail }) {
-  const { colors, scheme, paletteId, appearance } = useTheme()
+  const { colors, scheme, paletteId, appearance, highContrast } = useTheme()
   const styles = useThemedStyles(createStyles)
   const useDarkCode = appearance.codeTheme === 'dark' || (appearance.codeTheme === 'auto' && scheme === 'dark')
   const codeScheme = useDarkCode ? 'dark' : 'light'
-  const palette = syntaxPaletteForTheme(colors, codeScheme, codeScheme === scheme ? undefined : paletteId)
+  const palette = syntaxPaletteForTheme(colors, codeScheme, codeScheme === scheme ? undefined : paletteId, highContrast)
   const trimmed = detail.text.trimStart()
   const likelyJson = detail.format !== 'markdown' && (trimmed.startsWith('{') || trimmed.startsWith('['))
   const tokens = useMemo(
@@ -1672,6 +1755,7 @@ function ToolDetailView({ label, detail }: { label: string; detail: ToolDisplayD
         : (
           <Text
             selectable
+            selectionColor={palette.selectionBg}
             style={[styles.toolDetailCode, { backgroundColor: palette.background, color: palette.plain }]}
           >
             {tokens.map((token, index) => (
@@ -1814,7 +1898,7 @@ function QuestionCard({ item, busy, onRespond }: {
               </Pressable>
             )
           })}
-          <TextInput
+          <ThemedTextInput
             style={styles.questionCustom}
             accessibilityLabel={zhCN.chat.questionCustomPlaceholder}
             placeholder={zhCN.chat.questionCustomPlaceholder}

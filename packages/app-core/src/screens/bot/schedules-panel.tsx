@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from 'react-native'
+import { ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-native'
+import { ThemedTextInput } from '../../ui/themed-text-input'
 import { CalendarClock, Pause, Play, Plus, Trash2 } from 'lucide-react-native'
 import { strings as s } from '../../locales/i18n'
 import {
@@ -366,7 +367,7 @@ function ScheduleCreateForm({
   return (
     <View style={[styles.groupCard, { padding: 14, gap: 12 }]}>
       <Text style={styles.sectionSubHeader}>{s.bots.newScheduledTask}</Text>
-      <TextInput
+      <ThemedTextInput
         value={title}
         onChangeText={onChangeTitle}
         placeholder={s.bots.name}
@@ -385,7 +386,7 @@ function ScheduleCreateForm({
 
       <View style={{ gap: 6 }}>
         <Text style={styles.fieldLabel}>{s.bots.scheduleWhatToDo}</Text>
-        <TextInput
+        <ThemedTextInput
           value={prompt}
           onChangeText={onChangePrompt}
           placeholder={s.bots.scheduleWhatToDo}
@@ -423,7 +424,7 @@ function ScheduleCreateForm({
         )}
 
         {kind === 'every' ? (
-          <TextInput
+          <ThemedTextInput
             value={everyMinutes}
             onChangeText={onChangeEveryMinutes}
             keyboardType="number-pad"
@@ -432,7 +433,7 @@ function ScheduleCreateForm({
             style={styles.input}
           />
         ) : (
-          <TextInput
+          <ThemedTextInput
             value={timeText}
             onChangeText={onChangeTimeText}
             placeholder="09:00"

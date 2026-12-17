@@ -5,6 +5,7 @@ import {
   floatingShadow,
   hexToRgba,
   isDarkHex,
+  mixHexColors,
   radius,
   resolveChatMetrics,
   spacing,
@@ -20,8 +21,13 @@ export function createStyles(
   const t = compactType
   const m = resolveChatMetrics(appearance)
   const dark = isDarkHex(colors.background)
+  const highContrastOutline = colors.outlineWidth > 0
   const toolSurface = colors.toolSurface ?? colors.grouped
-  const rowPressFill = hexToRgba(colors.ink, dark ? 0.06 : 0.04)
+  // Low-alpha fills vanish on the flat high-contrast canvas; bake them opaque.
+  const hcFill = (color: string, weight: number) => mixHexColors(color, colors.background, weight)
+  const rowPressFill = highContrastOutline
+    ? hcFill(colors.ink, dark ? 0.18 : 0.12)
+    : hexToRgba(colors.ink, dark ? 0.06 : 0.04)
   return StyleSheet.create({
     flex: { flex: 1, backgroundColor: colors.background },
     // Opaque on purpose: the drawer's BlurTargetView records this view, and a
@@ -33,7 +39,7 @@ export function createStyles(
     splitSidebarWide: { width: 320 },
     splitMain: { flex: 1, minWidth: 0 },
     permissionChip: { minWidth: 0, flexShrink: 1, flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, height: 32, borderRadius: radius.pill, backgroundColor: colors.surfaceStrong, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.separator },
-    permissionChipDisabled: { opacity: 0.52 },
+    permissionChipDisabled: { opacity: highContrastOutline ? 0.8 : 0.52 },
     olderButton: { alignSelf: 'center', paddingVertical: 4, paddingHorizontal: spacing.md, marginBottom: 4 },
     olderText: { ...t.smallStrong, color: colors.ink },
     // Floats over the newest row so jumping back never moves the composer.
@@ -75,7 +81,7 @@ export function createStyles(
     modelGroupBlock: { marginBottom: spacing.md },
     modelGroupTitle: { ...t.caption, color: colors.muted, textTransform: 'uppercase', marginBottom: spacing.xs },
     modelOption: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 52, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, borderRadius: radius.lg, borderWidth: 1, borderColor: 'transparent', backgroundColor: colors.grouped, marginBottom: spacing.xs },
-    modelOptionCurrent: { borderColor: colors.border, backgroundColor: colors.surfaceStrong },
+    modelOptionCurrent: { borderColor: colors.primary, backgroundColor: colors.primarySoft },
     modelOptionCopy: { minWidth: 0, flex: 1 },
     modelOptionName: { ...t.small, color: colors.ink },
     permissionOption: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 52, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, borderRadius: radius.lg, backgroundColor: colors.grouped, marginBottom: spacing.xs },
@@ -137,7 +143,7 @@ export function createStyles(
     userBlock: { alignSelf: 'flex-end', alignItems: 'flex-end', gap: 6, maxWidth: '86%', marginTop: m.turnTopGap, marginBottom: m.turnBottomGap },
     userContent: { paddingHorizontal: m.bubblePaddingH, paddingVertical: m.bubblePaddingV },
     userMediaOnly: { paddingHorizontal: 0, paddingVertical: 0 },
-    userSoftBubble: { backgroundColor: colors.userBubble ?? colors.surfaceStrong, borderRadius: m.bubbleRadius, borderTopRightRadius: 6, maxWidth: '100%' },
+    userSoftBubble: { backgroundColor: colors.userBubble ?? colors.surfaceStrong, borderRadius: m.bubbleRadius, borderTopRightRadius: 6, borderWidth: colors.outlineWidth, borderColor: colors.outline, maxWidth: '100%' },
     userTintedBubble: { backgroundColor: colors.primarySoft, borderRadius: m.bubbleRadius, borderTopRightRadius: 6, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border, maxWidth: '100%' },
     userSolidBubble: { backgroundColor: colors.primary, borderRadius: m.bubbleRadius, borderTopRightRadius: 6, maxWidth: '100%' },
     userMinimalBubble: { backgroundColor: 'transparent', borderRadius: m.bubbleRadius, borderTopRightRadius: 6, borderWidth: 1, borderColor: colors.border, maxWidth: '100%' },
@@ -229,7 +235,7 @@ export function createStyles(
     messageLabel: { ...t.caption, color: colors.muted, marginBottom: 2 },
     messageImages: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.xs },
     messageImagesUser: { justifyContent: 'flex-end' },
-    toolImages: { marginLeft: 32, marginRight: spacing.xs, marginBottom: spacing.sm },
+    toolImages: { marginLeft: 48, marginRight: spacing.xs, marginBottom: spacing.sm },
     messageImage: { width: 132, height: 104, borderRadius: radius.md, backgroundColor: colors.surfaceStrong },
     messageImagePlaceholder: { width: 132, minHeight: 76, borderRadius: radius.md, backgroundColor: colors.surfaceStrong, alignItems: 'center', justifyContent: 'center', padding: spacing.sm, gap: spacing.xs },
     messageImageName: { ...t.caption, color: colors.ink, maxWidth: '100%' },
@@ -276,27 +282,29 @@ export function createStyles(
       overflow: 'hidden',
     },
     activityReasoningHeader: {
-      minHeight: 30,
-      paddingHorizontal: 8,
+      minHeight: 36,
+      paddingHorizontal: 12,
       paddingVertical: 4,
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 6,
+      gap: 8,
       borderRadius: radius.sm,
     },
     activityReasoningBody: {
       paddingTop: 2,
       paddingBottom: 6,
       paddingRight: 8,
-      paddingLeft: 26,
+      paddingLeft: 48,
     },
     processGroup: { alignSelf: 'stretch', marginHorizontal: 0, gap: 6 },
     activityGroup: {
       alignSelf: 'stretch',
       ...continuousRadius(13),
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: colors.separator,
-      backgroundColor: hexToRgba(colors.ink, dark ? 0.035 : 0.024),
+      borderWidth: highContrastOutline ? colors.outlineWidth : StyleSheet.hairlineWidth,
+      borderColor: highContrastOutline ? colors.outline : colors.separator,
+      backgroundColor: highContrastOutline
+        ? hcFill(colors.ink, dark ? 0.2 : 0.12)
+        : hexToRgba(colors.ink, dark ? 0.035 : 0.024),
       overflow: 'hidden',
     },
     activityGroupActive: {
@@ -305,51 +313,60 @@ export function createStyles(
     },
     activityGroupPending: {
       backgroundColor: toolSurface,
-      borderColor: hexToRgba(colors.warning, dark ? 0.42 : 0.34),
+      borderColor: highContrastOutline
+        ? colors.warningBorder ?? colors.warning
+        : hexToRgba(colors.warning, dark ? 0.42 : 0.34),
     },
     activityGroupExpanded: {
       backgroundColor: toolSurface,
       borderColor: colors.separator,
     },
     processHeader: {
-      minHeight: 36,
-      paddingHorizontal: 11,
+      minHeight: 40,
+      paddingHorizontal: 12,
       paddingVertical: 6,
       flexDirection: 'row',
       alignItems: 'center',
       gap: spacing.xs,
     },
     processHeaderCompact: {
-      minHeight: 34,
-      paddingVertical: 5,
+      minHeight: 36,
+      paddingVertical: 4,
     },
     processHeaderPending: {
-      backgroundColor: hexToRgba(colors.warning, dark ? 0.08 : 0.05),
+      backgroundColor: highContrastOutline
+        ? colors.warningSoft
+        : hexToRgba(colors.warning, dark ? 0.08 : 0.05),
     },
-    processCurrent: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: spacing.xs,
-      marginHorizontal: 8,
-      marginBottom: 8,
-      paddingHorizontal: 9,
-      paddingVertical: 6,
-      ...continuousRadius(9),
-      backgroundColor: colors.card,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: colors.separator,
-    },
-    processCurrentText: { fontSize: 11.5, lineHeight: 16, color: colors.muted, flex: 1 },
-    processCurrentTextActive: { color: colors.ink },
+    processHeaderCopy: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: spacing.xxs },
+    processDetailSlot: { flex: 1, minWidth: 0, flexShrink: 2 },
+    processDetailText: { fontSize: 12, lineHeight: 17, color: colors.muted, flex: 1 },
+    processDetailTextActive: { color: colors.ink },
     processLabelWrap: { flex: 1, minWidth: 0 },
-    processLabel: { fontSize: 12, lineHeight: 16, fontWeight: '500', color: colors.muted, letterSpacing: -0.1 },
+    processLabelCapped: { maxWidth: '45%', flexShrink: 1, minWidth: 0 },
+    processChevronSlot: { width: 16, height: 16, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
+    toolTile: {
+      width: 28,
+      height: 28,
+      ...continuousRadius(8),
+      backgroundColor: highContrastOutline ? hcFill(colors.ink, dark ? 0.24 : 0.14) : colors.surfaceStrong,
+      borderWidth: highContrastOutline ? colors.outlineWidth : StyleSheet.hairlineWidth,
+      borderColor: highContrastOutline ? colors.outline : colors.separator,
+      alignItems: 'center',
+      justifyContent: 'center',
+      flexShrink: 0,
+    },
+    processLabel: { fontSize: 12.5, lineHeight: 17, fontWeight: '500', color: colors.muted, letterSpacing: -0.1 },
     processLabelActive: { color: colors.ink, fontWeight: '600' },
     processLabelPending: { color: colors.warning, fontWeight: '600' },
     processCountPill: {
+      flexShrink: 0,
       paddingHorizontal: 6,
       paddingVertical: 1.5,
       borderRadius: radius.pill,
-      backgroundColor: hexToRgba(colors.ink, dark ? 0.09 : 0.06),
+      backgroundColor: highContrastOutline
+        ? hcFill(colors.ink, dark ? 0.24 : 0.15)
+        : hexToRgba(colors.ink, dark ? 0.09 : 0.06),
     },
     processCountPillFailed: {
       backgroundColor: colors.dangerSoft,
@@ -365,7 +382,7 @@ export function createStyles(
       color: colors.danger,
     },
     turnProcessHeader: { minHeight: 28, flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
-    turnProcessLabel: { ...t.caption, color: colors.subtle },
+    turnProcessLabel: { ...t.caption, color: highContrastOutline ? colors.ink : colors.subtle },
     processScroll: {
       borderTopWidth: StyleSheet.hairlineWidth,
       borderTopColor: colors.separator,
@@ -375,11 +392,14 @@ export function createStyles(
     processScrollActive: {
       borderTopColor: colors.border,
     },
-    processTimelineWrap: {
-      marginLeft: 9,
-      paddingLeft: 10,
-      borderLeftWidth: 1,
-      borderLeftColor: colors.separator,
+    processTimelineWrap: { flexDirection: 'column' },
+    processTimelineLine: {
+      position: 'absolute',
+      left: 25.5,
+      top: 2,
+      bottom: 2,
+      width: StyleSheet.hairlineWidth,
+      backgroundColor: colors.border,
     },
     processBody: { gap: 3, paddingVertical: 1 },
     streamingCursor: { width: 7, height: 14, backgroundColor: colors.ink, borderRadius: 2, marginTop: 3 },
@@ -390,17 +410,24 @@ export function createStyles(
       borderColor: 'transparent',
     },
     toolCardRunning: {
-      backgroundColor: hexToRgba(colors.ink, dark ? 0.05 : 0.032),
-      borderColor: colors.separator,
+      backgroundColor: highContrastOutline
+        ? hcFill(colors.ink, dark ? 0.16 : 0.1)
+        : hexToRgba(colors.ink, dark ? 0.05 : 0.032),
+      borderWidth: highContrastOutline ? colors.outlineWidth : StyleSheet.hairlineWidth,
+      borderColor: highContrastOutline ? colors.outline : colors.separator,
     },
     toolCardFailed: {
-      backgroundColor: hexToRgba(colors.danger, dark ? 0.1 : 0.05),
-      borderColor: hexToRgba(colors.danger, dark ? 0.34 : 0.24),
+      backgroundColor: highContrastOutline
+        ? colors.dangerSoft
+        : hexToRgba(colors.danger, dark ? 0.1 : 0.05),
+      borderColor: highContrastOutline
+        ? colors.dangerBorder ?? colors.danger
+        : hexToRgba(colors.danger, dark ? 0.34 : 0.24),
     },
     toolRow: {
-      minHeight: 32,
-      paddingHorizontal: 8,
-      paddingVertical: 5,
+      minHeight: 40,
+      paddingHorizontal: 12,
+      paddingVertical: 6,
       flexDirection: 'row',
       alignItems: 'center',
       gap: spacing.xs,
@@ -415,8 +442,8 @@ export function createStyles(
       gap: 5,
     },
     toolSemanticPrimary: {
-      fontSize: 11.5,
-      lineHeight: 16,
+      fontSize: 12.5,
+      lineHeight: 17,
       fontWeight: '600',
       color: colors.ink,
       flexShrink: 1,
@@ -426,8 +453,8 @@ export function createStyles(
       color: colors.ink,
     },
     toolSemanticSecondary: {
-      fontSize: 11,
-      lineHeight: 15,
+      fontSize: 11.5,
+      lineHeight: 16,
       color: colors.subtle,
       flexShrink: 2,
     },
@@ -440,15 +467,15 @@ export function createStyles(
     },
     toolCommandPrompt: {
       fontFamily: monoFontFamily,
-      fontSize: 11,
-      lineHeight: 16,
+      fontSize: 12,
+      lineHeight: 17,
       fontWeight: '600',
       color: colors.subtle,
     },
     toolCommandText: {
       fontFamily: monoFontFamily,
-      fontSize: 11.5,
-      lineHeight: 16,
+      fontSize: 12,
+      lineHeight: 17,
       color: colors.ink,
       flex: 1,
     },
@@ -501,7 +528,9 @@ export function createStyles(
       width: 30,
       height: 4,
       borderRadius: 2,
-      backgroundColor: hexToRgba(colors.ink, dark ? 0.14 : 0.1),
+      backgroundColor: highContrastOutline
+        ? hcFill(colors.ink, dark ? 0.3 : 0.2)
+        : hexToRgba(colors.ink, dark ? 0.14 : 0.1),
       overflow: 'hidden',
       flexShrink: 0,
     },
@@ -513,6 +542,7 @@ export function createStyles(
     toolName: { ...t.caption, fontWeight: '500', color: colors.ink, flexShrink: 1 },
     toolSummary: { ...t.caption, color: colors.muted, flex: 1 },
     toolStateGroup: { flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 0 },
+    toolTrailingSpacer: { width: 16 },
     toolState: { ...t.caption, color: colors.success },
     toolFailedPill: {
       paddingHorizontal: 6,
@@ -559,7 +589,7 @@ export function createStyles(
     toolDetailLabel: { ...t.caption, color: colors.muted },
     toolDetailRetry: { alignSelf: 'flex-start', paddingVertical: 2 },
     toolDetailRetryAction: { color: colors.ink, fontWeight: '500' },
-    toolDetailCode: { fontFamily: monoFontFamily, fontSize: m.codeFontSize, lineHeight: m.codeLineHeight, letterSpacing: m.codeLetterSpacing, color: colors.ink, backgroundColor: colors.codeSurface ?? colors.surfaceStrong, borderRadius: radius.sm, padding: 9 },
+    toolDetailCode: { fontFamily: monoFontFamily, fontSize: m.codeFontSize, lineHeight: m.codeLineHeight, letterSpacing: m.codeLetterSpacing, color: colors.ink, backgroundColor: colors.codeSurface ?? colors.surfaceStrong, borderRadius: radius.sm, borderWidth: colors.outlineWidth, borderColor: colors.outline, padding: 9 },
     toolDetailTruncated: { ...t.caption, color: colors.warning },
     permissionCard: {
       ...continuousRadius(radius.xl),
@@ -605,6 +635,8 @@ export function createStyles(
     queueDock: {
       ...continuousRadius(radius.md),
       backgroundColor: colors.surfaceMuted ?? colors.surfaceStrong,
+      borderWidth: colors.outlineWidth,
+      borderColor: colors.outline,
       paddingHorizontal: spacing.sm,
       paddingVertical: 6,
       marginBottom: spacing.xs,
@@ -625,7 +657,7 @@ export function createStyles(
       backgroundColor: colors.surfaceStrong,
     },
     queueDockSteerPressed: { opacity: 0.72 },
-    queueDockSteerDisabled: { opacity: 0.45 },
+    queueDockSteerDisabled: { opacity: highContrastOutline ? 0.75 : 0.45 },
     queueDockSteerText: { ...t.caption, fontWeight: '600', color: colors.ink },
     resendRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, minHeight: 44, paddingHorizontal: spacing.xs },
     resendRowPressed: { opacity: 0.6 },
@@ -643,7 +675,7 @@ export function createStyles(
     subagentProvisioning: { ...t.smallStrong, color: colors.warning },
     subagentIdle: { ...t.small, color: colors.muted },
     stopButtonSmall: { width: 36, height: 36, borderRadius: 18, backgroundColor: colors.inverse, alignItems: 'center', justifyContent: 'center' },
-    resendRowDisabled: { opacity: 0.5 },
+    resendRowDisabled: { opacity: highContrastOutline ? 0.75 : 0.5 },
     resendTextMuted: { color: colors.muted },
     resendTextFailed: { color: colors.danger },
     questionCustom: {
@@ -710,6 +742,8 @@ export function createStyles(
     replyDot: { ...t.caption, fontSize: 16, lineHeight: 16, fontWeight: '700' },
     composerTray: {
       backgroundColor: colors.surfaceMuted ?? colors.surfaceStrong,
+      borderWidth: colors.outlineWidth,
+      borderColor: colors.outline,
       ...continuousRadius(radius.md),
       paddingHorizontal: spacing.xs,
       paddingVertical: spacing.xs,
@@ -726,7 +760,7 @@ export function createStyles(
     imageTray: { gap: spacing.xs, paddingTop: 4, paddingRight: 4 },
     imagePreviewWrap: { width: 64, height: 64 },
     imagePreview: { width: 64, height: 64, borderRadius: radius.sm, backgroundColor: colors.surfaceStrong },
-    removeImageButton: { position: 'absolute', right: -3, top: -3, width: 22, height: 22, borderRadius: radius.pill, backgroundColor: colors.ink, alignItems: 'center', justifyContent: 'center' },
+    removeImageButton: { position: 'absolute', right: -3, top: -3, width: 22, height: 22, borderRadius: radius.pill, backgroundColor: colors.inverse, alignItems: 'center', justifyContent: 'center' },
     fileTray: { gap: spacing.xs },
     fileCard: {
       flexDirection: 'row',
@@ -791,6 +825,8 @@ export function createStyles(
     expandedComposerCard: {
       flex: 1,
       backgroundColor: colors.elevated,
+      borderWidth: colors.outlineWidth,
+      borderColor: colors.outline,
       borderTopLeftRadius: 28,
       borderTopRightRadius: 28,
       paddingHorizontal: spacing.md,
@@ -879,13 +915,13 @@ export function createStyles(
       justifyContent: 'center',
     },
     plusPressed: { opacity: 0.65, transform: [{ scale: 0.94 }] },
-    plusDisabled: { opacity: 0.45 },
+    plusDisabled: { opacity: highContrastOutline ? 0.75 : 0.45 },
     plusMenuOption: { flexDirection: 'row', alignItems: 'center', paddingLeft: spacing.md, minHeight: 58 },
     plusMenuOptionIcon: { width: 24, marginRight: spacing.sm, alignItems: 'center', justifyContent: 'center' },
     plusMenuOptionBody: { flex: 1, minWidth: 0, minHeight: 58, paddingRight: spacing.md, paddingVertical: spacing.sm, flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
     plusMenuOptionDivider: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.separator },
     plusMenuOptionPressed: { backgroundColor: colors.surfaceStrong },
-    plusMenuOptionDisabled: { opacity: 0.5 },
+    plusMenuOptionDisabled: { opacity: highContrastOutline ? 0.75 : 0.5 },
     plusMenuOptionText: { ...t.body, color: colors.ink, flex: 1 },
     plusCardRow: { flexDirection: 'row', gap: spacing.sm, marginBottom: spacing.sm },
     plusCard: {
@@ -996,6 +1032,12 @@ export function createStyles(
       position: 'relative',
     },
 
+    // Android keeps the span foreground when selecting text. Distinguish
+    // references without sacrificing selected-text contrast.
+    draftText: { color: colors.ink },
+    draftReference: highContrastOutline
+      ? { color: colors.ink, textDecorationLine: 'underline' }
+      : { color: colors.primary },
     composerInput: {
       ...t.body,
       fontSize: 16,
