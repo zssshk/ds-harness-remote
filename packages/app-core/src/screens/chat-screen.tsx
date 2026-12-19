@@ -1,5 +1,4 @@
 import { useAttentionStore } from '../state/attention-store'
-import * as Haptics from 'expo-haptics'
 import { ArrowDown, ArrowLeft, ArrowRightLeft, FileText, Film, Menu, MessageSquare, MoreHorizontal, RefreshCw, X } from 'lucide-react-native'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode, type RefObject } from 'react'
 import {
@@ -80,7 +79,7 @@ import { spacing } from '../ui/theme'
 import { useTheme } from '../ui/theme-context'
 import { useThemedStyles } from '../ui/use-themed-styles'
 import { easingCurve, resolveMotion, type Rect } from '../ui/motion'
-import { triggerLightHaptic } from '../ui/haptics'
+import { triggerSelectionHaptic } from '../ui/haptics'
 import { useReduceMotion } from '../ui/use-reduce-motion'
 import { AutomationTasksModal } from './automation-tasks-modal'
 import { ChatErrorBoundary } from './chat-error-boundary'
@@ -102,6 +101,7 @@ import { ChatActionMenu } from './chat/action-menu'
 import { shouldLoadAgentPresets } from './chat/agent-presets-gate'
 import {
   buildChatSearchIndex,
+  createChatSearchIndexer,
   clampSearchIndex,
   normalizeSearchQuery,
   resolveInitialSearchIndex,
@@ -352,7 +352,7 @@ export function ChatScreen({
   const [handoffTarget, setHandoffTarget] = useState<{ session: RemoteSession; workspace?: WorkspaceView } | undefined>(undefined)
 
   const drawerBackRef = useRef<(() => boolean) | undefined>(undefined)
-  const drawerCloseRef = useRef<((options?: { withHaptic?: boolean; force?: boolean }) => void) | undefined>(undefined)
+  const drawerCloseRef = useRef<((options?: { force?: boolean }) => void) | undefined>(undefined)
   const drawerOpenRef = useRef(sessionsOpen && !splitNav)
   drawerOpenRef.current = sessionsOpen && !splitNav
   const splitNavRef = useRef(splitNav)
@@ -436,7 +436,6 @@ export function ChatScreen({
     if (typeof Keyboard.isVisible !== 'function' || Keyboard.isVisible()) Keyboard.dismiss()
     closeMentionRef.current?.()
     cancelScrollRef.current?.()
-    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined)
     // Reached from a conversation, so the sidebar may be swiped away again.
     setDrawerSwipeUnlocked(true)
     setDrawerEntrance('slide')
@@ -499,7 +498,7 @@ export function ChatScreen({
       if (selectRequestSeqRef.current !== seq) return
       if (splitNavRef.current) return
       if (drawerCloseRef.current !== undefined) {
-        drawerCloseRef.current({ withHaptic: false, force: true })
+        drawerCloseRef.current({ force: true })
       } else {
         setDrawerSwipeUnlocked(true)
         setSessionsOpen(false)
@@ -681,7 +680,7 @@ export function ChatScreen({
           <KeyboardInset>
             <BlurTargetView ref={drawerGlassTarget} collapsable={false} style={styles.chatGlassFrame}>
             {/* While the overlay drawer records this subtree, every header inside it
-                (conversation, empty state, bot mode, …) suspends its own BlurView. */}
+                (empty state, bot mode, …) suspends its own BlurView. */}
             <HeaderBlurSuppressor active={!splitNav && sessionsOpen}>
             <View
               key="chat-layout"
@@ -1284,10 +1283,11 @@ const ChatConversationPane = memo(function ChatConversationPane({
   })
 
   const normalizedSearchQuery = searchActive ? normalizeSearchQuery(debouncedSearchQuery) : ''
-  const searchIndex = useMemo(
-    () => (normalizedSearchQuery.length === 0 ? undefined : buildChatSearchIndex(chunkedSections, normalizedSearchQuery, parseMarkdownBlocks)),
-    [chunkedSections, normalizedSearchQuery],
+  const indexSearch = useMemo(
+    () => normalizedSearchQuery ? createChatSearchIndexer(normalizedSearchQuery, parseMarkdownBlocks) : undefined,
+    [normalizedSearchQuery, hostId, session?.sessionId, session?.backend],
   )
+  const searchIndex = useMemo(() => indexSearch?.(chunkedSections), [chunkedSections, indexSearch])
   const searchMatchCount = searchIndex?.matches.length ?? 0
   const handoffBadge = useMemo(
     () => (session === undefined ? undefined : resolveSessionHandoffBadge(session, effectiveStoredOrigin, visibleMessages)),
@@ -1430,7 +1430,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
   const composerInputMaxHeight = compactComposer ? Math.max(48, Math.min(96, Math.round(height * 0.22))) : 126
   const readableColumn = { width: '100%' as const, maxWidth: contentMaxWidth, alignSelf: 'center' as const }
 
-  // Swipe right gesture to open sessions drawer with haptic feedback
+  // Swipe right gesture to open sessions drawer
   const swipeRightTouchProps = useEdgeSwipeOpen(splitNav, drawerOpenRef, trajectoryRef, onOpenSessionsDrawer)
 
   const stopping = busy === 'stop-session'
@@ -2517,7 +2517,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
             accessibilityLabel={strings.chat.cancelUpload}
             hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
             onPress={() => {
-              triggerLightHaptic()
+              triggerSelectionHaptic()
               uploadControllerRef.current?.abort()
             }}
           >
@@ -2634,13 +2634,13 @@ const ChatConversationPane = memo(function ChatConversationPane({
       <MarkdownLinkProvider onLinkPress={onOpenLink} onFilePress={openWorkspaceFile} canStatFiles={connected}>
       <TurnDiffProvider turns={currentSessionTurnDiffs} onOpenTurnDiff={hostWorkspaceGit && hostWorkspaceGitTurns && connected ? openTurnDiff : undefined}>
       <View style={styles.splitMain} {...swipeRightTouchProps}>
-        {/* Messages scroll beneath the frosted header; the trajectory view keeps its own fixed search bar below it. */}
         <TextSelectionAskAgentContext.Provider value={acpReadOnly ? undefined : handleAskAgentSelection}>
-        <BlurHeaderFrame header={header} inset={trajectory}>{headerHeight => <ChatErrorBoundary resetKey={session.sessionId}><Animated.View style={[{ flex: 1 }, { opacity: trajectoryMotion, transform: [{ translateY: trajectoryMotion.interpolate({ inputRange: [0, 1], outputRange: [resolveMotion('fullscreen', reduceMotion).translate, 0] }) }] }]}>{trajectory ? <ChatTrajectory key={session.sessionId} items={messages} renderImages={images => <ChatImages images={images} />} hasMore={historyHasMore} loading={historyLoadingOlder} loadOlder={() => void loadOlderHistory()} renderItem={item => <ChatItemView item={item} compact={false} busyAction={busy} onApproval={respondApproval} onQuestion={respondQuestion} />} /> : <>
+        {header}
+        <ChatErrorBoundary resetKey={session.sessionId}><Animated.View style={[{ flex: 1 }, { opacity: trajectoryMotion, transform: [{ translateY: trajectoryMotion.interpolate({ inputRange: [0, 1], outputRange: [resolveMotion('fullscreen', reduceMotion).translate, 0] }) }] }]}>{trajectory ? <ChatTrajectory key={session.sessionId} items={messages} renderImages={images => <ChatImages images={images} />} hasMore={historyHasMore} loading={historyLoadingOlder} loadOlder={() => void loadOlderHistory()} renderItem={item => <ChatItemView item={item} compact={false} busyAction={busy} onApproval={respondApproval} onQuestion={respondQuestion} />} /> : <>
         <BlurTargetView ref={conversationGlassTarget} collapsable={false} style={{ flex: 1 }}>
         <>
         {showSyncBanner && (
-          <View pointerEvents="none" style={[styles.syncBanner, { position: 'absolute', top: headerHeight, left: 0, right: 0, zIndex: 5 }]} accessibilityRole="summary">
+          <View pointerEvents="none" style={[styles.syncBanner, { position: 'absolute', top: 0, left: 0, right: 0, zIndex: 5 }]} accessibilityRole="summary">
             <ActivityIndicator size="small" color={colors.muted} style={{ transform: [{ scale: 0.7 }] }} />
             <Text style={styles.connectionBannerText} numberOfLines={1}>
               {strings.chat.syncingHistory}
@@ -2650,7 +2650,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
         <FlatList
           ref={listRef}
           style={[styles.list, readableColumn]}
-          contentContainerStyle={[styles.listContent, { paddingTop: headerHeight + spacing.xl }, visibleMessages.length === 0 ? styles.emptyList : styles.shortConversation]}
+          contentContainerStyle={[styles.listContent, visibleMessages.length === 0 ? styles.emptyList : styles.shortConversation]}
           data={displaySections}
           keyExtractor={item => item.key}
           renderItem={renderChatItem}
@@ -2715,15 +2715,14 @@ const ChatConversationPane = memo(function ChatConversationPane({
                 style={({ pressed }) => [styles.latestTurnButton, pressed && styles.latestTurnButtonPressed]}
               >
                 {/* Frosted scrim only: the list scrolls beneath this chip, so
-                    a real BlurView here would record on every scroll frame
-                    on top of the header's own recording. */}
+                    a real BlurView here would record on every scroll frame. */}
                 <View style={styles.latestTurnGlass} collapsable={false} pointerEvents="none" />
                 <ArrowDown size={20} color={colors.ink} strokeWidth={2.4} />
               </Pressable>
             </View>
           </View>
         )}
-      </>}</Animated.View></ChatErrorBoundary>}</BlurHeaderFrame>
+      </>}</Animated.View></ChatErrorBoundary>
         </TextSelectionAskAgentContext.Provider>
 
 
@@ -2752,7 +2751,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
               onOpenSession={targetSession => void openSession(targetSession)}
             />
           )}
-          {queueItems.length > 0 && <QueueDock items={queueItems} />}
+          {queueItems.length > 0 && <QueueDock sessionId={session.sessionId} items={queueItems} />}
           <ComposerFocusGate disabled={composerExpanded}>
             <ChatComposer
               // Remounting on session/expand changes resets the display

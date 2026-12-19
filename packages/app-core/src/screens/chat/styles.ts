@@ -134,7 +134,7 @@ export function createStyles(
     errorDot: { width: 7, height: 7, borderRadius: radius.pill, backgroundColor: colors.danger },
     errorBannerText: { ...t.caption, fontWeight: '500', color: colors.danger, flexShrink: 1 },
     list: { flex: 1 },
-    listContent: { paddingHorizontal: 16, paddingTop: spacing.md, paddingBottom: spacing.md, gap: 2 },
+    listContent: { paddingHorizontal: 16, paddingTop: spacing.xl, paddingBottom: spacing.md, gap: 2 },
     shortConversation: { flexGrow: 1, justifyContent: 'flex-end', paddingBottom: spacing.sm },
     emptyList: { flexGrow: 1, justifyContent: 'center' },
     messageRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 6, marginVertical: 3 },
@@ -646,6 +646,7 @@ export function createStyles(
     queueDockHeader: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
     queueDockTitle: { ...t.caption, fontWeight: '600', color: colors.muted },
     queueDockRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, minHeight: 30 },
+    queueDockPreview: { ...t.small, color: colors.ink },
     queueDockText: { ...t.small, color: colors.muted, flex: 1 },
     queueDockSteerButton: {
       flexDirection: 'row',
@@ -898,6 +899,15 @@ export function createStyles(
       alignItems: 'center',
       justifyContent: 'space-between',
     },
+    busySendRow: { height: 'auto', minHeight: 40 },
+    busySendTrailing: { flexShrink: 1, gap: 8 },
+    busySendAction: {
+      flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4,
+      minHeight: 40, paddingHorizontal: 12, paddingVertical: 6, flexShrink: 1,
+      borderRadius: radius.pill, backgroundColor: colors.surfaceStrong,
+      borderWidth: colors.outlineWidth, borderColor: colors.outline,
+    },
+    busySendLabel: { ...t.bodyStrong, flexShrink: 1 },
     composerTrailing: { flexDirection: 'row', alignItems: 'center', gap: 4 },
     plusButton: {
       width: 36,
