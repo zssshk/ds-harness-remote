@@ -4,6 +4,10 @@ import { DRAWER_FULL_CONTENT_MAX_WIDTH } from '../../ui/responsive'
 import { floatingShadow, radius, spacing, type } from '../../ui/theme'
 import type { ThemeColors } from '../../ui/theme-context'
 
+// Android can ellipsize single-line text at its measured intrinsic width.
+// Give names the space left after the fixed controls and counts.
+const nameWidth = Platform.OS === 'android' ? { flex: 1, minWidth: 0 } : { flexShrink: 1 }
+
 export const createStyles = (colors: ThemeColors) =>
   StyleSheet.create({
     searchStatus: { color: colors.muted, padding: spacing.md },
@@ -57,7 +61,7 @@ export const createStyles = (colors: ThemeColors) =>
       columnGap: spacing.xs,
       rowGap: 2,
     },
-    brandTitle: { ...type.heading, maxWidth: '100%', fontSize: 20, lineHeight: 25, fontWeight: '700', letterSpacing: -0.2, color: colors.ink, textAlign: 'left' },
+    brandTitle: { ...type.heading, flexGrow: Platform.OS === 'android' ? 1 : 0, maxWidth: '100%', fontSize: 20, lineHeight: 25, fontWeight: '700', letterSpacing: -0.2, color: colors.ink, textAlign: 'left' },
     brandTitleCompact: { fontSize: 16, lineHeight: 19 },
     // Wrap the entire chip below the title before truncating its label.
     membershipChip: {
@@ -133,13 +137,15 @@ export const createStyles = (colors: ThemeColors) =>
       backgroundColor: colors.surfaceStrong,
       flexShrink: 1,
       minWidth: 0,
+      ...(Platform.OS === 'android' && { flexGrow: 1, maxWidth: 120 }),
     },
     platformChipText: {
       ...type.caption,
       fontSize: 12.5,
       fontWeight: '600',
       color: colors.ink,
-      flexShrink: 1,
+      ...nameWidth,
+      textAlign: Platform.OS === 'android' ? 'center' : 'auto',
     },
     toolbarActions: { flexDirection: 'row', alignItems: 'center', gap: 2, flexShrink: 0 },
 
@@ -210,8 +216,8 @@ export const createStyles = (colors: ThemeColors) =>
       gap: 6,
       paddingHorizontal: spacing.sm,
     },
-    hostFooterNameRow: { flexDirection: 'row', alignItems: 'center', gap: 4, minWidth: 0, flexShrink: 1 },
-    hostFooterName: { ...type.bodyStrong, fontSize: 13.5, lineHeight: 18, color: colors.ink, flexShrink: 1 },
+    hostFooterNameRow: { flexDirection: 'row', alignItems: 'center', gap: 4, minWidth: 0, ...nameWidth },
+    hostFooterName: { ...type.bodyStrong, fontSize: 13.5, lineHeight: 18, color: colors.ink, ...nameWidth },
     hostFooterStatusRow: { flexDirection: 'row', alignItems: 'center', gap: 5, flexShrink: 0 },
     hostFooterDot: { width: 6, height: 6, borderRadius: 3 },
     hostFooterStatusText: { ...type.caption, fontSize: 12, color: colors.muted },
@@ -241,6 +247,10 @@ export const createStyles = (colors: ThemeColors) =>
       borderColor: colors.outline,
     },
     workspaceRowCardSingle: {
+      // Keep borderBottomWidth numeric across expand/collapse transitions:
+      // removing it passes Float.NaN into RN Android BorderInsets and blanks
+      // overflow: 'hidden' views during clipToPaddingBox.
+      borderBottomWidth: colors.outlineWidth,
       ...continuousRadius(radius.xl),
     },
     workspaceRowCardTop: {
@@ -250,7 +260,7 @@ export const createStyles = (colors: ThemeColors) =>
       ...(Platform.OS === 'ios' ? { borderCurve: 'continuous' as const } : {}),
     },
     workspaceRowLeft: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, flex: 1, minWidth: 0 },
-    workspaceRowTitle: { ...type.bodyStrong, fontSize: 15, color: colors.ink, flexShrink: 1 },
+    workspaceRowTitle: { ...type.bodyStrong, fontSize: 15, color: colors.ink, ...nameWidth },
     workspaceCountText: {
       ...type.caption,
       fontSize: 12,
@@ -279,8 +289,12 @@ export const createStyles = (colors: ThemeColors) =>
       minHeight: 46,
       marginHorizontal: spacing.md,
       backgroundColor: colors.card,
+      borderColor: colors.outline,
       borderTopColor: colors.outlineWidth > 0 ? colors.outline : colors.separator,
       borderTopWidth: colors.outlineWidth > 0 ? colors.outlineWidth : StyleSheet.hairlineWidth,
+      borderRightWidth: 0,
+      borderBottomWidth: 0,
+      borderLeftWidth: 0,
       overflow: 'hidden',
     },
     groupedSessionRow: {
@@ -303,12 +317,26 @@ export const createStyles = (colors: ThemeColors) =>
       borderBottomRightRadius: radius.xl,
       ...(Platform.OS === 'ios' ? { borderCurve: 'continuous' as const } : {}),
     },
-    sessionRowSelected: { backgroundColor: colors.primarySoft, borderWidth: colors.outlineWidth, borderColor: colors.outline },
+    sessionRowSelected: {
+      backgroundColor: colors.primarySoft,
+      ...(colors.outlineWidth > 0
+        ? {
+            borderRightWidth: colors.outlineWidth,
+            borderBottomWidth: colors.outlineWidth,
+            borderLeftWidth: colors.outlineWidth,
+            borderColor: colors.outline,
+          }
+        : {}),
+    },
     sessionRowDragging: {
       backgroundColor: colors.surfaceStrong,
       borderRadius: radius.lg,
-      borderWidth: 1,
+      borderTopWidth: 1,
+      borderRightWidth: 1,
+      borderBottomWidth: 1,
+      borderLeftWidth: 1,
       borderColor: colors.primary,
+      borderTopColor: colors.primary,
       opacity: 0.9,
     },
     dropTargetAbove: {

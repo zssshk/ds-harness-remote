@@ -8989,6 +8989,7 @@ function selectAddressesFromInterfaces(interfaces, family, options = {}, isLinkL
   return Object.values(all).flatMap((entry2) => entry2.addresses);
 }
 async function getGlobalIp(stunServer, interfaceAddresses) {
+  if (!stunServer) throw new Error("getGlobalIp requires an explicit STUN server");
   const protocol = new StunProtocol();
   await protocol.connectionMade(true, void 0, interfaceAddresses);
   const request2 = new Message(
@@ -8998,7 +8999,7 @@ async function getGlobalIp(stunServer, interfaceAddresses) {
   );
   const [response] = await protocol.request(
     request2,
-    stunServer ?? ["stun.l.google.com", 19302]
+    stunServer
   );
   await protocol.close();
   const address2 = response.getAttributeValue("XOR-MAPPED-ADDRESS");
@@ -9817,7 +9818,7 @@ function generateDefaultPeerConfig() {
     },
     iceTransportPolicy: "all",
     iceLite: false,
-    iceServers: [{ urls: "stun:stun.l.google.com:19302" }],
+    iceServers: [],
     icePortRange: void 0,
     iceInterfaceAddresses: void 0,
     iceAdditionalHostAddresses: void 0,
@@ -10167,7 +10168,7 @@ function sameCodecList(a, b) {
     (codec2, index) => codec2.payloadType === b[index].payloadType && codec2.mimeType.toLowerCase() === b[index].mimeType.toLowerCase() && (codec2.parameters ?? "") === (b[index].parameters ?? "")
   );
 }
-var import_multicast_dns, __defProp2, __export2, EventTarget, BitWriter, BitWriter2, BufferChain, dumpBuffer, BitStream, binaryData_exports, NotEnoughDataError, BinaryReader, BinaryWriter, isObject3, isType, isPlainObject3, createContext, cloneContext, assertSchema, encodeCommon, encodeSchema, decodeCommon, decodeSchema, createUIntBE, assertLengthSpec, checkLength, checkLengthType, types, POLY_CRC32, POLY_CRC32C, table32, tables32By16, table32c, tables32cBy16, Event2, EventDisposer, WeriftError, colors, stateKey, state, debugFactory, debug, interfaceAddress, int2, PromiseQueue, FifoQueue, log, DEFAULT_CONNECT_TIMEOUT_MS, UdpTransport, TcpTransport, TlsTransport, StreamTransport, log2, RTCDataChannel, RTCDataChannelParameters, SignatureAlgorithm, HashAlgorithm, CipherSuite, CipherSuiteList, NamedCurveAlgorithm, NamedCurveAlgorithmList, CurveType, SignatureScheme, certificateTypes, signatures, SessionType, AbstractCipher, Asn1Tag, dumpBuffer2, getObjectSummary, decode22, encode22, types2, FragmentedHandshake, types3, uint16be, uint24be, buffer2, array22, uint8, string22, Extension, ExtensionList, ASN11Cert, ClientCertificateType, DistinguishedName, SignatureHashAlgorithm, ProtocolVersion, decode32, encode32, types4, DtlsRandom, decode4, encode4, types5, ClientHello, decode5, encode5, types6, MACHeader, DtlsPlaintext, createFragments, createPlaintext, AlertDesc, warn, err, Flight, Flight1, log3, Flight3, signTypes, keyTypes, kxTypes, KeyExchange, p256Keypair, p256PreMasterSecret, x25519Oid, x25519RawKeyLength, x25519AlgorithmIdentifier, emptyX25519RawKey, x25519PrivateKeyPrefix, x25519PublicKeyPrefix, err2, AEADCipher, cipherSuites, AEAD_AES_128_GCM, AEAD_AES_256_GCM, RSA_KEY_EXCHANGE, ECDHE_RSA_KEY_EXCHANGE, ECDHE_ECDSA_KEY_EXCHANGE, PSK_KEY_EXCHANGE, ECDHE_PSK_KEY_EXCHANGE, SrtpContext, ExtendedMasterSecret, decode6, encode6, types7, RenegotiationIndication, decode7, encode7, types8, UseSRTP, decode8, encode8, types9, Certificate, decode9, encode9, types10, ChangeCipherSpec, decode10, encode10, types11, CertificateVerify, decode11, encode11, types12, ClientKeyExchange, Finished, decode12, encode12, types13, ServerCertificateRequest, decode13, encode13, types14, ServerHello, decode14, encode14, ServerHelloDone, encode15, decode15, types15, ServerKeyExchange, MTU, ExtensionProfiles, seqNumOffset, timestampOffset, ssrcOffset, csrcOffset, csrcSize, RtpHeader, RtpPacket, DePacketizerBase, PacketizerBase, log4, AV1RtpPayload, AV1Obu, OBU_TYPES, OBU_TYPE_IDS, MAX_W_ELEMENTS, OBU_SEQUENCE_HEADER, OBU_TEMPORAL_DELIMITER, Av1Packetizer, PCMU_PAYLOAD_TYPE, PCMA_PAYLOAD_TYPE, G711_CLOCK_RATE, DEFAULT_FRAME_DURATION_MS, PcmuRtpPayload, PcmaRtpPayload, G711Packetizer, PcmuPacketizer, PcmaPacketizer, G722_PAYLOAD_TYPE, G722_CLOCK_RATE, G722_OCTET_RATE, DEFAULT_FRAME_DURATION_MS2, G722RtpPayload, G722Packetizer, H265_PAYLOAD_TYPE_AP, H265_PAYLOAD_TYPE_FU, H265_PAYLOAD_TYPE_PACI, H265_IRAP_NAL_TYPES, H265_NAL_TYPE, annexBStartCode, H265RtpPayload, H265AnnexBParser, H265Packetizer, H264RtpPayload, NalUnitType, annex_bNALUStartCode, stap_aHeaderSize, stap_aNALULengthSize, H264_MIN_NAL_LENGTH, H264Packetizer, MPEG4_GENERIC_ENCODING_NAME, AAC_HBR_SIZE_LENGTH, AAC_HBR_INDEX_LENGTH, AAC_HBR_INDEX_DELTA_LENGTH, AAC_HBR_AU_HEADER_BITS, FRAG_SIZE_PREFIX, AacHbrRtpPayload, AacHbrPacketizer, OPUS_CLOCK_RATE, OpusRtpPayload, OpusPacketizer, Vp8RtpPayload, VP8_PAYLOAD_DESCRIPTOR_LENGTH, VP8_PICTURE_ID_MASK, Vp8Packetizer, Vp9RtpPayload, Vp9Packetizer, TELEPHONE_EVENT_DEFAULT_PAYLOAD_TYPE, TELEPHONE_EVENT_DEFAULT_CLOCK_RATE, PAYLOAD_SIZE, TelephoneEventRtpPayload, TelephoneEventPacketizer, depacketizerCodecs, timer, RTCP_HEADER_SIZE, RtcpHeader, FullIntraRequest, PictureLossIndication, ReceiverEstimatedMaxBitrate, log5, RtcpPayloadSpecificFeedback, RtcpRrPacket, RtcpReceiverInfo, RtcpTransportLayerFeedbackType, GenericNack, log6, TransportWideCC, RunLengthChunk, StatusVectorChunk, RecvDelta, PacketChunk, PacketStatus, PacketResult, log7, RtcpTransportLayerFeedback, RtcpSourceDescriptionPacket, SourceDescriptionChunk, SourceDescriptionItem, RtcpSrPacket, RtcpSenderInfo, ntpTime2Sec, log8, RtcpPacketConverter, RTP_EXTENSION_URI, UINT32_MODULO, SLOT_EPSILON, RtpMediaTimeline, defaultScheduler, RtpMediaClock, RtpMediaPacer, log9, Red, RedHeader, RedEncoder, Max14Uint, RedHandler, ProtectionProfileAes128CmHmacSha1_80, ProtectionProfileAeadAes128Gcm, Profiles, keyLength, saltLength, SrtpAuthenticationError, minRtpHeaderSize, minRtcpPacketSize, CipherAesBase, CipherAesCtr, srtcpIndexSize, CipherAesGcm, srtcpIndexSize2, rtcpEncryptionFlag, Context, SrtpRolloverCounterOverflowError, SequenceNumberCycle, HalfSequenceNumberCycle, MaxRolloverCounter, packetIndex, guessRolloverCounter, SrtcpContext, maxSRTCPIndex, Session, SrtcpSession, SrtpContext2, SrtpSession, UINT32_MODULO2, RtpBuilder, log10, Flight5, handlers, decode16, encode16, types16, ServerHelloVerifyRequest, signatureAlgorithms, attributeTypes, encode17, types17, generateKeyPairAsync, CipherContext, log11, DtlsContext, TransportContext, decode17, encode18, types18, EllipticCurves, decode18, encode19, types19, Signature, decode19, encode20, types20, Alert, log12, err3, parsePacket, parsePlainText, decode20, types21, log13, err4, DtlsSocket, log14, DtlsClient, log15, flight2, log16, Flight4, log17, Flight6, handlers2, log18, DtlsServer, Candidate, UDP_TYPE_PREFERENCE, TCP_TYPE_PREFERENCE, ACTIVE_PASSIVE_DIRECTION_PREFERENCE, REFLEXIVE_DIRECTION_PREFERENCE, MdnsLookup, TransactionError, TransactionFailed, TransactionTimeout, TransactionCancelled, AddressFamilyMismatch, TurnRedirectError, PQueue, cancelable, COOKIE, FINGERPRINT_LENGTH, FINGERPRINT_XOR, HEADER_LENGTH, INTEGRITY_LENGTH, IPV4_PROTOCOL, IPV6_PROTOCOL, RETRY_MAX, RETRY_RTO, AttributeKeys, classes, methods, TCP_CHECK_RESPONSE_TIMEOUT_MS, cookieBuffer, packUnsigned, unpackUnsigned, packUnsignedShort, unpackUnsignedShort, packUnsigned64, unpackUnsigned64, packString, unpackString, packSoftware, packBytes, unpackBytes, packNone, unpackNone, ATTRIBUTES, AttributeRepository, ATTRIBUTES_BY_TYPE, ATTRIBUTES_BY_NAME, Message, setBodyLength, log19, CandidatePair, ICE_COMPLETED, ICE_FAILED, CONSENT_INTERVAL, CONSENT_FAILURES, CONSENT_TIMEOUT, CONSENT_RESPONSE_TIMEOUT, CONSENT_RESPONSE_TIMEOUT_MIN, CandidatePairState, defaultOptions, log20, Transaction, log21, StunProtocol, log22, BaseTcpProtocol, TcpActiveProtocol, TcpPassiveProtocol, log23, DEFAULT_CHANNEL_REFRESH_TIME, DEFAULT_ALLOCATION_LIFETIME, UDP_TRANSPORT, DEFAULT_MAX_ALLOCATE_REDIRECTS, StunOverTurnProtocol, TurnProtocol, logger, url2Address, log24, DEFAULT_STUN_SERVER, Connection2, encodeTxUsername, decodeTxUsername, socketTypeOf, stripZoneId2, SCTP_PADDING_MULTIPLE, SCTP_COMMON_HEADER_SIZE, SCTP_CHUNK_HEADER_SIZE, SCTP_DATA_FIXED_HEADER_SIZE, SCTP_DATA_CHUNK_HEADER_SIZE, Chunk, BaseInitChunk, InitChunk, InitAckChunk, ReConfigChunk, ForwardTsnChunk, DataChunk, CookieEchoChunk, CookieAckChunk, BaseParamsChunk, AbortChunk, ErrorChunk, HeartbeatChunk, HeartbeatAckChunk, ReconfigChunk, SackChunk, ShutdownChunk, ShutdownAckChunk, ShutdownCompleteChunk, CHUNK_CLASSES, CHUNK_BY_TYPE, OutgoingSSNResetRequestParam, StreamAddOutgoingParam, reconfigResult, ReconfigResponseParam, RECONFIG_PARAM_BY_TYPES, log25, COOKIE_LENGTH, COOKIE_LIFETIME, MAX_STREAMS2, DEFAULT_SCTP_MTU, SCTP_DATA_LAST_FRAG, SCTP_DATA_FIRST_FRAG, SCTP_DATA_UNORDERED, SCTP_MAX_ASSOCIATION_RETRANS, SCTP_MAX_INIT_RETRANS, SCTP_RTO_ALPHA, SCTP_RTO_BETA, SCTP_RTO_INITIAL, SCTP_RTO_MIN, SCTP_RTO_MAX, SCTP_TSN_MODULO, SCTP_SACK_DELAY_MS, SCTP_HEARTBEAT_INTERVAL, RECONFIG_MAX_STREAMS, SCTP_STATE_COOKIE, SCTP_SUPPORTED_CHUNK_EXT, SCTP_PRSCTP_SUPPORTED, SCTPConnectionStates, SCTP, InboundStream, RTCSctpCapabilities, useFIR, useNACK, usePLI, useREMB, useTWCC, RTCRtpCodecParameters, RTCRtpHeaderExtensionParameters, RTCRtcpParameters, RTCRtcpFeedback, RTCRtpRtxParameters, RTCRtpCodingParameters, RTCRtpSimulcastParameters, useH264, useVP8, useVP9, useAV1, useAV1X, useOPUS, usePCMU, usePCMA, useG722, supportedCodecs, supportedVideoCodecs, supportedAudioCodecs, DATA_CHANNEL_ACK, DATA_CHANNEL_OPEN, DATA_CHANNEL_RELIABLE, DATA_CHANNEL_PARTIAL_RELIABLE_REXMIT, DATA_CHANNEL_PARTIAL_RELIABLE_TIMED, DATA_CHANNEL_RELIABLE_UNORDERED, DATA_CHANNEL_PARTIAL_RELIABLE_REXMIT_UNORDERED, DATA_CHANNEL_PARTIAL_RELIABLE_TIMED_UNORDERED, WEBRTC_DCEP, WEBRTC_STRING, WEBRTC_BINARY, WEBRTC_STRING_EMPTY, WEBRTC_BINARY_EMPTY, DISCARD_HOST, DISCARD_PORT, DTLS_ROLE_SETUP, DTLS_SETUP_ROLE, FMTP_INT_PARAMETERS, SSRC_INFO_ATTRS, SRTP_PROFILE, SenderDirections, ReceiverDirection, RTCStatsReport, ridRouteKey, applicationStops, RTCRtpTransceiver, Inactive, Sendonly, Recvonly, Sendrecv, Directions, sourceCodecsByTrack, sourceCodecsCapturedByTrack, TrackBroadcastSource, MediaStreamTrack, MediaStream, log26, fingerprintHashAlgorithms, andDirection, milliTime, startupTimestampInMicroseconds, microTime, timestampSeconds, ntpTime, ntpTimeToEpochMs, compactNtp, createSelfSignedCertificate, MediaStreamTrackFactory, deepMerge, log27, RTCDtlsTransport, DtlsStates, RTCCertificate, RTCDtlsFingerprint, RTCDtlsParameters, deduplicateFingerprints, preferredFingerprintAlgorithms, selectPreferredFingerprintAlgorithm, IceTransport, createIceTransport, emptyCandidateFields, candidateTypes, tcpTypes, isToken, isUint, fqdnLabel, fqdn, isValid, toNumber, log28, RTCIceTransport, IceTransportStates, IceGathererStates, RTCIceGatherer, parsedFields, RTCIceCandidate, IceCandidate, RTCIceParameters, log29, DEFAULT_MAX_MESSAGE_SIZE, RTCSctpTransport, RTCSctpCapabilities2, BridgeDtls, SessionDescription, MediaDescription, GroupDescription, RTCSessionDescription, SsrcDescription, log30, LOST_SIZE, NackHandler, log31, ReceiverTWCC, StreamStatistics, log32, RTCRtpReceiver, feedbackKey, log33, KeyFrameRequestRoutingModes, ridOfRouteKey, RtpRouter, MLineReuseModes, findCodecByMimeType, defaultPeerConfig, log34, TransceiverManager, CumulativeResult, COUNTER_MAX, SCORE_MAX, SENT_INFO_MAX_AGE_MS, SENT_INFO_MAX_COUNT, SenderBandwidthEstimator, log35, RTP_HISTORY_SIZE, DEFAULT_PENDING_RTP_MAX_LENGTH, RTT_ALPHA, RTCRtpSender, RTCTrackEvent, BundleTopology, DescriptionValidation, IceRestartRequest, NegotiationNeeded, RemoteCandidates, RemoteMediaApplication, ownerOf, liveTransport, groupOf, log36, TransportActivation, ProposalResources, RETIRED_UFRAG_HISTORY, NegotiationTransaction, log37, SctpTransportManager, SDPManager, log38, SecureTransportManager, srtpProfiles, log39, RTCPeerConnection2, SignalingStates, ConnectionStates;
+var import_multicast_dns, __defProp2, __export2, EventTarget, BitWriter, BitWriter2, BufferChain, dumpBuffer, BitStream, binaryData_exports, NotEnoughDataError, BinaryReader, BinaryWriter, isObject3, isType, isPlainObject3, createContext, cloneContext, assertSchema, encodeCommon, encodeSchema, decodeCommon, decodeSchema, createUIntBE, assertLengthSpec, checkLength, checkLengthType, types, POLY_CRC32, POLY_CRC32C, table32, tables32By16, table32c, tables32cBy16, Event2, EventDisposer, WeriftError, colors, stateKey, state, debugFactory, debug, interfaceAddress, int2, PromiseQueue, FifoQueue, log, DEFAULT_CONNECT_TIMEOUT_MS, UdpTransport, TcpTransport, TlsTransport, StreamTransport, log2, RTCDataChannel, RTCDataChannelParameters, SignatureAlgorithm, HashAlgorithm, CipherSuite, CipherSuiteList, NamedCurveAlgorithm, NamedCurveAlgorithmList, CurveType, SignatureScheme, certificateTypes, signatures, SessionType, AbstractCipher, Asn1Tag, dumpBuffer2, getObjectSummary, decode22, encode22, types2, FragmentedHandshake, types3, uint16be, uint24be, buffer2, array22, uint8, string22, Extension, ExtensionList, ASN11Cert, ClientCertificateType, DistinguishedName, SignatureHashAlgorithm, ProtocolVersion, decode32, encode32, types4, DtlsRandom, decode4, encode4, types5, ClientHello, decode5, encode5, types6, MACHeader, DtlsPlaintext, createFragments, createPlaintext, AlertDesc, warn, err, Flight, Flight1, log3, Flight3, signTypes, keyTypes, kxTypes, KeyExchange, p256Keypair, p256PreMasterSecret, x25519Oid, x25519RawKeyLength, x25519AlgorithmIdentifier, emptyX25519RawKey, x25519PrivateKeyPrefix, x25519PublicKeyPrefix, err2, AEADCipher, cipherSuites, AEAD_AES_128_GCM, AEAD_AES_256_GCM, RSA_KEY_EXCHANGE, ECDHE_RSA_KEY_EXCHANGE, ECDHE_ECDSA_KEY_EXCHANGE, PSK_KEY_EXCHANGE, ECDHE_PSK_KEY_EXCHANGE, SrtpContext, ExtendedMasterSecret, decode6, encode6, types7, RenegotiationIndication, decode7, encode7, types8, UseSRTP, decode8, encode8, types9, Certificate, decode9, encode9, types10, ChangeCipherSpec, decode10, encode10, types11, CertificateVerify, decode11, encode11, types12, ClientKeyExchange, Finished, decode12, encode12, types13, ServerCertificateRequest, decode13, encode13, types14, ServerHello, decode14, encode14, ServerHelloDone, encode15, decode15, types15, ServerKeyExchange, MTU, ExtensionProfiles, seqNumOffset, timestampOffset, ssrcOffset, csrcOffset, csrcSize, RtpHeader, RtpPacket, DePacketizerBase, PacketizerBase, log4, AV1RtpPayload, AV1Obu, OBU_TYPES, OBU_TYPE_IDS, MAX_W_ELEMENTS, OBU_SEQUENCE_HEADER, OBU_TEMPORAL_DELIMITER, Av1Packetizer, PCMU_PAYLOAD_TYPE, PCMA_PAYLOAD_TYPE, G711_CLOCK_RATE, DEFAULT_FRAME_DURATION_MS, PcmuRtpPayload, PcmaRtpPayload, G711Packetizer, PcmuPacketizer, PcmaPacketizer, G722_PAYLOAD_TYPE, G722_CLOCK_RATE, G722_OCTET_RATE, DEFAULT_FRAME_DURATION_MS2, G722RtpPayload, G722Packetizer, H265_PAYLOAD_TYPE_AP, H265_PAYLOAD_TYPE_FU, H265_PAYLOAD_TYPE_PACI, H265_IRAP_NAL_TYPES, H265_NAL_TYPE, annexBStartCode, H265RtpPayload, H265AnnexBParser, H265Packetizer, H264RtpPayload, NalUnitType, annex_bNALUStartCode, stap_aHeaderSize, stap_aNALULengthSize, H264_MIN_NAL_LENGTH, H264Packetizer, MPEG4_GENERIC_ENCODING_NAME, AAC_HBR_SIZE_LENGTH, AAC_HBR_INDEX_LENGTH, AAC_HBR_INDEX_DELTA_LENGTH, AAC_HBR_AU_HEADER_BITS, FRAG_SIZE_PREFIX, AacHbrRtpPayload, AacHbrPacketizer, OPUS_CLOCK_RATE, OpusRtpPayload, OpusPacketizer, Vp8RtpPayload, VP8_PAYLOAD_DESCRIPTOR_LENGTH, VP8_PICTURE_ID_MASK, Vp8Packetizer, Vp9RtpPayload, Vp9Packetizer, TELEPHONE_EVENT_DEFAULT_PAYLOAD_TYPE, TELEPHONE_EVENT_DEFAULT_CLOCK_RATE, PAYLOAD_SIZE, TelephoneEventRtpPayload, TelephoneEventPacketizer, depacketizerCodecs, timer, RTCP_HEADER_SIZE, RtcpHeader, FullIntraRequest, PictureLossIndication, ReceiverEstimatedMaxBitrate, log5, RtcpPayloadSpecificFeedback, RtcpRrPacket, RtcpReceiverInfo, RtcpTransportLayerFeedbackType, GenericNack, log6, TransportWideCC, RunLengthChunk, StatusVectorChunk, RecvDelta, PacketChunk, PacketStatus, PacketResult, log7, RtcpTransportLayerFeedback, RtcpSourceDescriptionPacket, SourceDescriptionChunk, SourceDescriptionItem, RtcpSrPacket, RtcpSenderInfo, ntpTime2Sec, log8, RtcpPacketConverter, RTP_EXTENSION_URI, UINT32_MODULO, SLOT_EPSILON, RtpMediaTimeline, defaultScheduler, RtpMediaClock, RtpMediaPacer, log9, Red, RedHeader, RedEncoder, Max14Uint, RedHandler, ProtectionProfileAes128CmHmacSha1_80, ProtectionProfileAeadAes128Gcm, Profiles, keyLength, saltLength, SrtpAuthenticationError, minRtpHeaderSize, minRtcpPacketSize, CipherAesBase, CipherAesCtr, srtcpIndexSize, CipherAesGcm, srtcpIndexSize2, rtcpEncryptionFlag, Context, SrtpRolloverCounterOverflowError, SequenceNumberCycle, HalfSequenceNumberCycle, MaxRolloverCounter, packetIndex, guessRolloverCounter, SrtcpContext, maxSRTCPIndex, Session, SrtcpSession, SrtpContext2, SrtpSession, UINT32_MODULO2, RtpBuilder, log10, Flight5, handlers, decode16, encode16, types16, ServerHelloVerifyRequest, signatureAlgorithms, attributeTypes, encode17, types17, generateKeyPairAsync, CipherContext, log11, DtlsContext, TransportContext, decode17, encode18, types18, EllipticCurves, decode18, encode19, types19, Signature, decode19, encode20, types20, Alert, log12, err3, parsePacket, parsePlainText, decode20, types21, log13, err4, DtlsSocket, log14, DtlsClient, log15, flight2, log16, Flight4, log17, Flight6, handlers2, log18, DtlsServer, Candidate, UDP_TYPE_PREFERENCE, TCP_TYPE_PREFERENCE, ACTIVE_PASSIVE_DIRECTION_PREFERENCE, REFLEXIVE_DIRECTION_PREFERENCE, MdnsLookup, TransactionError, TransactionFailed, TransactionTimeout, TransactionCancelled, AddressFamilyMismatch, TurnRedirectError, PQueue, cancelable, COOKIE, FINGERPRINT_LENGTH, FINGERPRINT_XOR, HEADER_LENGTH, INTEGRITY_LENGTH, IPV4_PROTOCOL, IPV6_PROTOCOL, RETRY_MAX, RETRY_RTO, AttributeKeys, classes, methods, TCP_CHECK_RESPONSE_TIMEOUT_MS, cookieBuffer, packUnsigned, unpackUnsigned, packUnsignedShort, unpackUnsignedShort, packUnsigned64, unpackUnsigned64, packString, unpackString, packSoftware, packBytes, unpackBytes, packNone, unpackNone, ATTRIBUTES, AttributeRepository, ATTRIBUTES_BY_TYPE, ATTRIBUTES_BY_NAME, Message, setBodyLength, log19, CandidatePair, ICE_COMPLETED, ICE_FAILED, CONSENT_INTERVAL, CONSENT_FAILURES, CONSENT_TIMEOUT, CONSENT_RESPONSE_TIMEOUT, CONSENT_RESPONSE_TIMEOUT_MIN, CandidatePairState, defaultOptions, log20, Transaction, log21, StunProtocol, log22, BaseTcpProtocol, TcpActiveProtocol, TcpPassiveProtocol, log23, DEFAULT_CHANNEL_REFRESH_TIME, DEFAULT_ALLOCATION_LIFETIME, UDP_TRANSPORT, DEFAULT_MAX_ALLOCATE_REDIRECTS, StunOverTurnProtocol, TurnProtocol, logger, url2Address, log24, Connection2, encodeTxUsername, decodeTxUsername, socketTypeOf, stripZoneId2, SCTP_PADDING_MULTIPLE, SCTP_COMMON_HEADER_SIZE, SCTP_CHUNK_HEADER_SIZE, SCTP_DATA_FIXED_HEADER_SIZE, SCTP_DATA_CHUNK_HEADER_SIZE, Chunk, BaseInitChunk, InitChunk, InitAckChunk, ReConfigChunk, ForwardTsnChunk, DataChunk, CookieEchoChunk, CookieAckChunk, BaseParamsChunk, AbortChunk, ErrorChunk, HeartbeatChunk, HeartbeatAckChunk, ReconfigChunk, SackChunk, ShutdownChunk, ShutdownAckChunk, ShutdownCompleteChunk, CHUNK_CLASSES, CHUNK_BY_TYPE, OutgoingSSNResetRequestParam, StreamAddOutgoingParam, reconfigResult, ReconfigResponseParam, RECONFIG_PARAM_BY_TYPES, log25, COOKIE_LENGTH, COOKIE_LIFETIME, MAX_STREAMS2, DEFAULT_SCTP_MTU, SCTP_DATA_LAST_FRAG, SCTP_DATA_FIRST_FRAG, SCTP_DATA_UNORDERED, SCTP_MAX_ASSOCIATION_RETRANS, SCTP_MAX_INIT_RETRANS, SCTP_RTO_ALPHA, SCTP_RTO_BETA, SCTP_RTO_INITIAL, SCTP_RTO_MIN, SCTP_RTO_MAX, SCTP_TSN_MODULO, SCTP_SACK_DELAY_MS, SCTP_HEARTBEAT_INTERVAL, RECONFIG_MAX_STREAMS, SCTP_STATE_COOKIE, SCTP_SUPPORTED_CHUNK_EXT, SCTP_PRSCTP_SUPPORTED, SCTPConnectionStates, SCTP, InboundStream, RTCSctpCapabilities, useFIR, useNACK, usePLI, useREMB, useTWCC, RTCRtpCodecParameters, RTCRtpHeaderExtensionParameters, RTCRtcpParameters, RTCRtcpFeedback, RTCRtpRtxParameters, RTCRtpCodingParameters, RTCRtpSimulcastParameters, useH264, useVP8, useVP9, useAV1, useAV1X, useOPUS, usePCMU, usePCMA, useG722, supportedCodecs, supportedVideoCodecs, supportedAudioCodecs, DATA_CHANNEL_ACK, DATA_CHANNEL_OPEN, DATA_CHANNEL_RELIABLE, DATA_CHANNEL_PARTIAL_RELIABLE_REXMIT, DATA_CHANNEL_PARTIAL_RELIABLE_TIMED, DATA_CHANNEL_RELIABLE_UNORDERED, DATA_CHANNEL_PARTIAL_RELIABLE_REXMIT_UNORDERED, DATA_CHANNEL_PARTIAL_RELIABLE_TIMED_UNORDERED, WEBRTC_DCEP, WEBRTC_STRING, WEBRTC_BINARY, WEBRTC_STRING_EMPTY, WEBRTC_BINARY_EMPTY, DISCARD_HOST, DISCARD_PORT, DTLS_ROLE_SETUP, DTLS_SETUP_ROLE, FMTP_INT_PARAMETERS, SSRC_INFO_ATTRS, SRTP_PROFILE, SenderDirections, ReceiverDirection, RTCStatsReport, ridRouteKey, applicationStops, RTCRtpTransceiver, Inactive, Sendonly, Recvonly, Sendrecv, Directions, sourceCodecsByTrack, sourceCodecsCapturedByTrack, TrackBroadcastSource, MediaStreamTrack, MediaStream, log26, fingerprintHashAlgorithms, andDirection, milliTime, startupTimestampInMicroseconds, microTime, timestampSeconds, ntpTime, ntpTimeToEpochMs, compactNtp, createSelfSignedCertificate, MediaStreamTrackFactory, deepMerge, log27, RTCDtlsTransport, DtlsStates, RTCCertificate, RTCDtlsFingerprint, RTCDtlsParameters, deduplicateFingerprints, preferredFingerprintAlgorithms, selectPreferredFingerprintAlgorithm, IceTransport, createIceTransport, emptyCandidateFields, candidateTypes, tcpTypes, isToken, isUint, fqdnLabel, fqdn, isValid, toNumber, log28, RTCIceTransport, IceTransportStates, IceGathererStates, RTCIceGatherer, parsedFields, RTCIceCandidate, IceCandidate, RTCIceParameters, log29, DEFAULT_MAX_MESSAGE_SIZE, RTCSctpTransport, RTCSctpCapabilities2, BridgeDtls, SessionDescription, MediaDescription, GroupDescription, RTCSessionDescription, SsrcDescription, log30, LOST_SIZE, NackHandler, log31, ReceiverTWCC, StreamStatistics, log32, RTCRtpReceiver, feedbackKey, log33, KeyFrameRequestRoutingModes, ridOfRouteKey, RtpRouter, MLineReuseModes, findCodecByMimeType, defaultPeerConfig, log34, TransceiverManager, CumulativeResult, COUNTER_MAX, SCORE_MAX, SENT_INFO_MAX_AGE_MS, SENT_INFO_MAX_COUNT, SenderBandwidthEstimator, log35, RTP_HISTORY_SIZE, DEFAULT_PENDING_RTP_MAX_LENGTH, RTT_ALPHA, RTCRtpSender, RTCTrackEvent, BundleTopology, DescriptionValidation, IceRestartRequest, NegotiationNeeded, RemoteCandidates, RemoteMediaApplication, ownerOf, liveTransport, groupOf, log36, TransportActivation, ProposalResources, RETIRED_UFRAG_HISTORY, NegotiationTransaction, log37, SctpTransportManager, SDPManager, log38, SecureTransportManager, srtpProfiles, log39, RTCPeerConnection2, SignalingStates, ConnectionStates;
 var init_lib = __esm({
   "node_modules/werift/lib/index.mjs"() {
     import_multicast_dns = __toESM(require_multicast_dns(), 1);
@@ -20087,7 +20088,6 @@ var init_lib = __esm({
       return [address2, Number.parseInt(port)];
     };
     log24 = debug("werift-ice : packages/ice/src/ice.ts : log");
-    DEFAULT_STUN_SERVER = ["stun.l.google.com", 19302];
     Connection2 = class {
       constructor(_iceControlling, options) {
         this._iceControlling = _iceControlling;
@@ -20248,7 +20248,7 @@ var init_lib = __esm({
        * default identically.
        */
       applyStunTurnServersFromOptions() {
-        this.stunServer = validateAddress(this.options.stunServer) ?? DEFAULT_STUN_SERVER;
+        this.stunServer = validateAddress(this.options.stunServer);
         this.turnServer = validateAddress(this.options.turnServer);
       }
       get iceControlling() {
@@ -65483,6 +65483,7 @@ var MIN_REPLAY_WINDOW_MS = 15 * 6e4;
 var MAX_ALPHA_STREAMS_PER_CONNECTION = 16;
 var ACP_SESSION_TOOLS_CAPABILITY = "agent.acp.session.tools.v1";
 var ACP_HISTORY_PAGE_CAPABILITY = "agent.acp.history.page.v1";
+var ACP_FORK_MESSAGE_CAPABILITY = "agent.acp.fork.message.v1";
 var ACP_TOOL_CALL_ENDPOINTS = [
   "workspaceFiles/list",
   "workspaceFiles/stat",
@@ -76620,10 +76621,13 @@ var HostServerApi = class {
       route = await this.request(path, { redirect: "error", cache: "no-store", signal, headers });
     } catch (error62) {
       if (error62 instanceof ServerApiError && error62.status === 404 && (["METHOD_NOT_FOUND", "NOT_FOUND", "REQUEST_FAILED"].includes(error62.code) || error62.reason === "invalid_json" || error62.reason === "invalid_error_envelope")) return void 0;
+      if (error62 instanceof ServerApiError && error62.phase === void 0) {
+        throw new ServerApiError(error62.code, error62.message, error62.retryable, error62.status, "gateway_discovery", error62.reason);
+      }
       throw error62;
     }
     const gateway = parseGatewayRoute(this.baseUrl, route);
-    if (!gateway) throw new ServerApiError("INVALID_MESSAGE", "Unexpected Host gateway endpoint.", false);
+    if (!gateway) throw new ServerApiError("INVALID_MESSAGE", "Unexpected Host gateway endpoint.", false, void 0, "gateway_discovery");
     return gateway;
   }
   forgetHostGateway() {
@@ -81537,6 +81541,9 @@ var AgentAcpClient = class {
   supportsHistoryPagination() {
     return this.capabilities.includes(ACP_HISTORY_PAGE_CAPABILITY);
   }
+  supportsMessageFork() {
+    return this.capabilities.includes(ACP_FORK_MESSAGE_CAPABILITY);
+  }
   onSessionArchived(handler) {
     return this.core.onEvent((event2) => {
       if (event2.event === "agent.acp.catalog.changed" && isRecord4(event2.data) && event2.data.backend === "opencode" && event2.data.archived === true && typeof event2.data.sessionId === "string" && /^[A-Za-z0-9_-]{1,256}$/.test(event2.data.sessionId))
@@ -81608,12 +81615,35 @@ var AgentAcpClient = class {
       ...isRecord4(item.input) && typeof item.input.hint === "string" ? { input: { hint: item.input.hint } } : {}
     }] : []);
   }
-  async forkSession(sessionId, backend, signal) {
-    const result = await this.call("session/fork", { sessionId, backend }, signal);
+  async forkSession(sessionId, backend, signal, options) {
+    let messageId;
+    if (options?.messageId !== void 0) {
+      const trimmed = options.messageId.trim();
+      if (trimmed.length === 0 || trimmed.length > 256 || /[\r\n\0]/u.test(trimmed)) {
+        throw new RemoteGatewayError("INVALID_MESSAGE", "ACP session/fork messageId must be a non-empty single-line identifier.");
+      }
+      messageId = trimmed;
+    }
+    const result = await this.call("session/fork", {
+      sessionId,
+      backend,
+      ...messageId !== void 0 ? { messageId } : {}
+    }, signal);
     const forkedId = readString(result, "sessionId");
     if (forkedId === void 0)
       throw new RemoteGatewayError("INVALID_RESPONSE", "ACP session/fork did not return sessionId.");
     return { sessionId: forkedId };
+  }
+  async renameSession(sessionId, backend, title, signal) {
+    const trimmed = title.trim();
+    if (!trimmed)
+      throw new RemoteGatewayError("INVALID_MESSAGE", "The session title must not be empty.");
+    const result = await this.call("dsh/sessionRename", { backend, sessionId, title: trimmed }, signal);
+    const confirmedTitle = readString(result, "title");
+    if (confirmedTitle === void 0 || confirmedTitle.trim().length === 0) {
+      throw new RemoteGatewayError("INVALID_RESPONSE", "ACP did not confirm the renamed session title.");
+    }
+    return { sessionId: readString(result, "sessionId") ?? sessionId, title: confirmedTitle };
   }
   async createWorkspace(path, backend, title, signal) {
     const result = await this.call("dsh/workspaceCreate", { backend, path, ...title ? { title } : {} }, signal);
@@ -81726,12 +81756,14 @@ var AgentAcpClient = class {
       ...typeof item.description === "string" ? { description: item.description } : {},
       ...isRecord4(item.input) && typeof item.input.hint === "string" ? { input: { hint: item.input.hint } } : {}
     }] : []) : void 0;
+    const contextUsage = isRecord4(result.contextUsage) && typeof result.contextUsage.used === "number" && Number.isFinite(result.contextUsage.used) && result.contextUsage.used >= 0 && typeof result.contextUsage.size === "number" && Number.isFinite(result.contextUsage.size) && result.contextUsage.size > 0 ? { used: result.contextUsage.used, size: result.contextUsage.size } : void 0;
     return {
       events,
       ...permissionPreset2 ? { permissionPreset: permissionPreset2 } : {},
       ...models ? { models } : {},
       ...modes ? { modes } : {},
       ...commands ? { commands } : {},
+      ...contextUsage ? { contextUsage } : {},
       ...running !== void 0 ? { running } : {},
       ...hasMore !== void 0 ? { hasMore } : {},
       ...oldestSeq !== void 0 ? { oldestSeq } : {}
@@ -84866,10 +84898,11 @@ var AcpHistoryAccumulator = class {
     if (kind === "user_message_chunk" || kind === "agent_message_chunk" || kind === "agent_message" || thought) {
       const role2 = kind === "user_message_chunk" ? "user" : "assistant";
       const raw = update.content ?? update.text;
+      const messageId = role2 === "assistant" ? sanitizeAcpMessageId(update.messageId) : void 0;
       const blocks = typeof raw === "string" ? [{ type: "text", text: raw }] : acpContentBlocks(raw);
       if (kind === "agent_message" && !blocks.some((block) => block.type === "image")) return true;
       for (const block of blocks) {
-        if (!this.appendMessageBlock(role2, block, thought)) return false;
+        if (!this.appendMessageBlock(role2, block, thought, messageId)) return false;
       }
       return true;
     }
@@ -84943,7 +84976,7 @@ var AcpHistoryAccumulator = class {
     }
     return true;
   }
-  appendMessageBlock(role2, content, thought) {
+  appendMessageBlock(role2, content, thought, messageId) {
     const text = content.type === "text" && typeof content.text === "string" ? content.text : void 0;
     let image;
     if (text === void 0) {
@@ -84969,6 +85002,9 @@ var AcpHistoryAccumulator = class {
       this.afterTools = false;
     }
     this.pending ??= { role: role2, content: [], bytes: MESSAGE_ENVELOPE_OVERHEAD_BYTES };
+    if (role2 === "assistant" && messageId !== void 0) {
+      this.pending.messageId = messageId;
+    }
     if (text === void 0) {
       const ext = image?.mimeType === "image/jpeg" ? "jpg" : image?.mimeType.slice(6);
       const attachmentId = `agy-image:history-${this.sessionId}-${this.emittedCount}-${this.pending.content.length}.${ext}`;
@@ -85030,7 +85066,13 @@ var AcpHistoryAccumulator = class {
     if (!this.pending) return;
     const message = { id: this.nextId(), role: this.pending.role, content: this.pending.content };
     if (this.pending.role === "user") this.pushEvent("user/message", { ...message, source: { kind: "user" } }, true);
-    else this.pushEvent("assistant/message", { turn: this.turn, step: this.step, message: { ...message, source: { kind: "model", provider: this.provider, model: "" } }, stream: [] }, true);
+    else this.pushEvent("assistant/message", {
+      turn: this.turn,
+      step: this.step,
+      ...this.pending.messageId !== void 0 ? { acpMessageId: this.pending.messageId } : {},
+      message: { ...message, source: { kind: "model", provider: this.provider, model: "" } },
+      stream: []
+    }, true);
     this.pending = void 0;
   }
   emitToolResult(tool) {
@@ -85122,6 +85164,12 @@ function formatToolArguments(input4) {
   } catch {
     return "";
   }
+}
+function sanitizeAcpMessageId(value) {
+  if (typeof value !== "string") return void 0;
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.length > 256 || /[\r\n\0]/.test(trimmed)) return void 0;
+  return trimmed;
 }
 function isRecord7(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -86006,6 +86054,7 @@ var AcpVirtualHistory = class {
     }
     const commands = details2.availableCommands ?? details2.commands;
     if (commands !== void 0) session2.availableCommands = commands;
+    if (details2.contextUsage !== void 0) session2.contextUsage = details2.contextUsage;
     if (details2.permissionPreset !== void 0 && isAcpPermissionPreset(details2.permissionPreset) && !this.ctx.selectedPermissions.has(session2.sessionId)) {
       this.ctx.selectedPermissions.set(session2.sessionId, details2.permissionPreset);
     }
@@ -87491,7 +87540,7 @@ async function probeRemoteHostFeatures(client, clientVersion) {
   }
   const sessionFormat = remoteV3 ? 3 : void 0;
   const remoteGateway = remoteV3 || remoteV1;
-  const anyCustomAcp = workspaceTypes?.some((type) => type.available && type.id !== "codex" && type.id !== "harness") || value.capabilities.some((cap) => cap.startsWith("agent.acp.") && cap.endsWith(".v1") && cap !== "agent.acp.v1" && cap !== "agent.acp.transfer.v1" && cap !== "agent.acp.workspace-files.v1" && cap !== "agent.acp.terminal.v1" && cap !== "agent.acp.history.page.v1" && cap !== ACP_SESSION_TOOLS_CAPABILITY);
+  const anyCustomAcp = workspaceTypes?.some((type) => type.available && type.id !== "codex" && type.id !== "harness") || value.capabilities.some((cap) => cap.startsWith("agent.acp.") && cap.endsWith(".v1") && cap !== "agent.acp.v1" && cap !== "agent.acp.transfer.v1" && cap !== "agent.acp.workspace-files.v1" && cap !== "agent.acp.terminal.v1" && cap !== "agent.acp.history.page.v1" && cap !== ACP_FORK_MESSAGE_CAPABILITY && cap !== ACP_SESSION_TOOLS_CAPABILITY);
   if (!remoteGateway && !codex && !cursor3 && !antigravity && !pi && !opencode && !claude && !hermes && !kimi && !copilot && !anyCustomAcp && !capabilities.has(MODEL_SHARE_CAPABILITY)) {
     throw new ClientModeError("FEATURE_NOT_SUPPORTED", "The remote Host exposes no supported Harness transport.");
   }
@@ -87928,6 +87977,28 @@ async function waitForResponder(inner, noise, signal) {
   });
 }
 
+// packages/plugin/src/ice-servers.ts
+function hasStunIceServer(iceServers) {
+  return iceServers.some((server) => {
+    const urls = Array.isArray(server.urls) ? server.urls : [server.urls];
+    return urls.some((url2) => {
+      const value = url2.trim().toLowerCase();
+      return value.startsWith("stun:") || value.startsWith("stuns:");
+    });
+  });
+}
+function warnIfNoStunIceServer(logger2, iceServers, fields = {}) {
+  if (fields.reason !== "fetch-failed" && hasStunIceServer(iceServers)) return false;
+  const reason = fields.reason ?? (iceServers.length === 0 ? "empty" : "no-stun");
+  logger2?.warn("no STUN server configured for WebRTC; gathering host candidates only", {
+    ...fields.connectionId === void 0 ? {} : { connectionId: fields.connectionId },
+    ...fields.attempt === void 0 ? {} : { attempt: fields.attempt },
+    reason,
+    iceServerCount: iceServers.length
+  });
+  return true;
+}
+
 // packages/plugin/src/client-connection.ts
 var ClientConnection = class {
   constructor(context) {
@@ -88021,7 +88092,25 @@ var ClientConnection = class {
           forceRelay: this.context.config.forceRelay || attempt === "relay",
           preferredTransports: preferredTransportsForAttempt(attempt),
           ...rtcFactory === void 0 || attempt === "relay" ? {} : { rtcFactory },
-          fetchIceServers: async (connectionId) => iceServersForAttempt(attempt, await this.context.server.turnCredentials(connectionId, gatewayBaseUrl)),
+          fetchIceServers: async (connectionId) => {
+            let fetched;
+            try {
+              fetched = await this.context.server.turnCredentials(connectionId, gatewayBaseUrl);
+            } catch (error62) {
+              if (attempt === "direct") {
+                warnIfNoStunIceServer(this.context.logger, [], { attempt, reason: "fetch-failed" });
+              }
+              throw error62;
+            }
+            const servers = iceServersForAttempt(attempt, fetched);
+            if (attempt === "direct") {
+              warnIfNoStunIceServer(this.context.logger, servers, {
+                attempt,
+                reason: fetched.length > 0 && !hasStunIceServer(fetched) ? "no-stun" : void 0
+              });
+            }
+            return servers;
+          },
           ...hooks,
           onDisconnect: (event2) => {
             if (event2.rediscoverGateway) forgetRoute();
@@ -88349,7 +88438,8 @@ var schemas = {
   }).strict(),
   "session/fork": external_exports.object({
     sessionId: id2,
-    backend: backendId.optional()
+    backend: backendId.optional(),
+    messageId: id2.refine((value) => value.trim().length > 0 && !/[\r\n\0]/.test(value)).optional()
   }).strict(),
   "session/set_mode": external_exports.object({
     sessionId: id2,
@@ -93825,8 +93915,44 @@ function patchWelcomeDescribe(value) {
   return { ...value, namespaces };
 }
 function normalizeProjectionResult(endpoint, value) {
-  if (endpoint !== "session/projections" || !isRecord10(value) || value.kind !== void 0) return value;
-  return Number.isSafeInteger(value.asOfSeq) && isRecord10(value.values) ? { ...value, kind: "sequenced" } : value;
+  if (endpoint === "session/projections") {
+    if (!isRecord10(value) || value.kind !== void 0) return value;
+    return Number.isSafeInteger(value.asOfSeq) && isRecord10(value.values) ? { ...value, kind: "sequenced" } : value;
+  }
+  if (endpoint === "session/list") {
+    if (Array.isArray(value)) {
+      const normalized = value.map(normalizeSessionListRowProjections);
+      return normalized.some((row, index) => row !== value[index]) ? normalized : value;
+    }
+    if (!isRecord10(value)) return value;
+    let changed = false;
+    const updated = { ...value };
+    if (Array.isArray(value.items)) {
+      const items = value.items.map(normalizeSessionListRowProjections);
+      if (items.some((row, index) => row !== value.items[index])) {
+        updated.items = items;
+        changed = true;
+      }
+    }
+    if (Array.isArray(value.sessions)) {
+      const sessions = value.sessions.map(normalizeSessionListRowProjections);
+      if (sessions.some((row, index) => row !== value.sessions[index])) {
+        updated.sessions = sessions;
+        changed = true;
+      }
+    }
+    return changed ? updated : value;
+  }
+  return value;
+}
+function normalizeSessionListRowProjections(row) {
+  if (!isRecord10(row) || !isRecord10(row.projections) || row.projections.kind !== void 0) return row;
+  if (!Number.isSafeInteger(row.projections.asOfSeq) || !isRecord10(row.projections.values)) return row;
+  const kind = row.agentAvailable === true ? "sequenced" : "cached";
+  return {
+    ...row,
+    projections: { ...row.projections, kind }
+  };
 }
 function normalizeThemeSettingsResult(endpoint, result) {
   if (!result.ok || !isRecord10(result.value)) return result;
@@ -106471,6 +106597,23 @@ function escapeCmdBatchArgument(arg) {
   quoted2 = quoted2.replace(/([()%!^"<>&|])/g, "^$1");
   return quoted2;
 }
+function nativeCodexTargets(script, arch = process.arch) {
+  if (!/\\node_modules\\@openai\\codex\\bin\\codex\.js$/i.test(script)) return [];
+  if (arch !== "x64" && arch !== "arm64") return [];
+  const root2 = win322.dirname(win322.dirname(script));
+  const platformPackage = `codex-win32-${arch}`;
+  const target3 = arch === "x64" ? "x86_64-pc-windows-msvc" : "aarch64-pc-windows-msvc";
+  const roots = [
+    win322.join(root2, "node_modules", "@openai", platformPackage),
+    win322.join(win322.dirname(root2), platformPackage),
+    root2
+  ];
+  return roots.map((dir) => ({
+    file: win322.join(dir, "vendor", target3, "bin", "codex.exe"),
+    argsPrefix: [],
+    envPatch: { CODEX_MANAGED_BY_NPM: "1", CODEX_MANAGED_PACKAGE_ROOT: root2 }
+  }));
+}
 async function resolveNpmCmdShimAsync(cmdPath, hooks = {}) {
   hooks.signal?.throwIfAborted();
   if (!isWindowsBatchFile(cmdPath)) return void 0;
@@ -106492,6 +106635,11 @@ async function resolveNpmCmdShimAsync(cmdPath, hooks = {}) {
   const targetExists = await isFile(resolvedScript);
   hooks.signal?.throwIfAborted();
   if (!targetExists) return void 0;
+  for (const candidate of nativeCodexTargets(resolvedScript, hooks.arch)) {
+    const exists4 = await isFile(candidate.file);
+    hooks.signal?.throwIfAborted();
+    if (exists4) return candidate;
+  }
   const isElectron = hooks.isElectron ?? Boolean(process.versions.electron);
   return {
     file: hooks.nodeExecPath ?? process.execPath,
@@ -110509,11 +110657,69 @@ async function windowsBundledCodexCandidatesAsync(userHome) {
   }
 }
 
+// packages/plugin/src/frame-size-guard.ts
+var MAX_ESTIMATE_DEPTH = 32;
+var MAX_ESTIMATE_NODES = 4096;
+function mayExceedJsonUtf8Limit(value, limitBytes) {
+  if (limitBytes <= 0) return true;
+  let total = 0;
+  let nodes = 0;
+  const visit2 = (node2, depth) => {
+    if (depth > MAX_ESTIMATE_DEPTH) return true;
+    nodes += 1;
+    if (nodes > MAX_ESTIMATE_NODES) return true;
+    if (node2 === null || node2 === void 0) {
+      total += 4;
+      return total > limitBytes;
+    }
+    const kind = typeof node2;
+    if (kind === "string") {
+      total += node2.length * 6 + 2;
+      return total > limitBytes;
+    }
+    if (kind === "number") {
+      total += 32;
+      return total > limitBytes;
+    }
+    if (kind === "boolean") {
+      total += 5;
+      return total > limitBytes;
+    }
+    if (kind !== "object") return true;
+    const obj = node2;
+    if (typeof obj.toJSON === "function") return true;
+    if (Array.isArray(obj)) {
+      total += 2;
+      if (total > limitBytes) return true;
+      for (let i = 0; i < obj.length; i += 1) {
+        if (i > 0) total += 1;
+        if (visit2(obj[i], depth + 1)) return true;
+      }
+      return false;
+    }
+    const proto = Object.getPrototypeOf(obj);
+    if (proto !== Object.prototype && proto !== null) return true;
+    const keys = Object.keys(obj);
+    total += 2;
+    if (total > limitBytes) return true;
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i];
+      total += key.length * 6 + 4;
+      if (total > limitBytes) return true;
+      if (visit2(obj[key], depth + 1)) return true;
+    }
+    return false;
+  };
+  return visit2(value, 0);
+}
+
 // packages/plugin/src/codex/frame-buffer.ts
 var MAX_BUFFERED_CODEX_FRAMES = 200;
 var MAX_BUFFERED_CODEX_THREADS = 64;
 var CODEX_FRAME_BUFFER_TTL_MS = 5 * 6e4;
+var CODEX_GLOBAL_PRUNE_INTERVAL_MS = 3e4;
 var MAX_STREAM_ID_PROBE = "x".repeat(128);
+var CODEX_ENVELOPE_UPPER_BOUND_BYTES = 512;
 var THREAD_METADATA_METHODS = /* @__PURE__ */ new Set([
   "thread/name/updated",
   "dsh/goalStatus",
@@ -110548,6 +110754,7 @@ var CodexFrameBuffer = class {
   }
   recentFrames = /* @__PURE__ */ new Map();
   nextBufferSeq = 1;
+  lastGlobalPruneAt = 0;
   get entries() {
     return this.recentFrames;
   }
@@ -110559,6 +110766,7 @@ var CodexFrameBuffer = class {
   }
   clear() {
     this.recentFrames.clear();
+    this.lastGlobalPruneAt = 0;
   }
   bufferFrame(threadId, frame, receivedAt = Date.now()) {
     if (!BUFFERABLE_CODEX_METHODS.has(frame.method)) return;
@@ -110569,17 +110777,23 @@ var CodexFrameBuffer = class {
       });
       return;
     }
-    this.pruneFrameBuffer(void 0, receivedAt);
+    this.pruneFrameBuffer(threadId, receivedAt);
+    const pruneInterval = Math.min(this.ttlMs, CODEX_GLOBAL_PRUNE_INTERVAL_MS);
+    if (receivedAt - this.lastGlobalPruneAt >= pruneInterval || receivedAt < this.lastGlobalPruneAt) {
+      this.pruneFrameBuffer(void 0, receivedAt);
+    }
     const entry2 = this.recentFrames.get(threadId) ?? { frames: [], truncated: false, truncatedAtSeq: 0 };
     this.recentFrames.delete(threadId);
+    const previous = entry2.frames.at(-1);
+    if (previous !== void 0 && receivedAt < previous.at) entry2.unordered = true;
     entry2.frames.push({ seq: this.nextBufferSeq++, method: frame.method, params: frame.params, at: receivedAt });
-    while (entry2.frames.length > this.maxFrames) {
-      entry2.frames.shift();
+    if (entry2.frames.length > this.maxFrames) {
+      entry2.frames = entry2.frames.slice(entry2.frames.length - this.maxFrames);
       entry2.truncated = true;
       entry2.truncatedAtSeq = this.nextBufferSeq;
     }
     this.recentFrames.set(threadId, entry2);
-    this.evictExcessBufferedThreads();
+    this.evictExcessBufferedThreads(receivedAt);
   }
   async replayBufferedFrames(threadId, publishReplayFrame) {
     this.pruneFrameBuffer(threadId);
@@ -110694,18 +110908,42 @@ var CodexFrameBuffer = class {
       nextTruncatedAtSeq = this.nextBufferSeq;
     }
     this.recentFrames.delete(threadId);
-    this.recentFrames.set(threadId, { frames: combined, truncated: nextTruncated, truncatedAtSeq: nextTruncatedAtSeq });
+    const unordered = existing?.unordered === true || hasUnorderedTimestamps(combined);
+    this.recentFrames.set(threadId, {
+      frames: combined,
+      truncated: nextTruncated,
+      truncatedAtSeq: nextTruncatedAtSeq,
+      ...unordered ? { unordered: true } : {}
+    });
     this.evictExcessBufferedThreads();
   }
   pruneFrameBuffer(threadId, now = Date.now()) {
     const validAfter = now - this.ttlMs;
     const pruneEntry = (id7, entry2) => {
-      const next = entry2.frames.filter((frame) => frame.at >= validAfter);
-      if (next.length === 0) {
-        this.recentFrames.delete(id7);
+      const frames = entry2.frames;
+      if (frames.length === 0) {
+        this.deleteThread(id7);
         return;
       }
-      if (next.length < entry2.frames.length) {
+      if (!entry2.unordered) {
+        if (frames[0].at >= validAfter) return;
+        if (frames[frames.length - 1].at < validAfter) {
+          this.deleteThread(id7);
+          return;
+        }
+        let firstValid = 1;
+        while (firstValid < frames.length && frames[firstValid].at < validAfter) firstValid += 1;
+        entry2.frames = frames.slice(firstValid);
+        entry2.truncated = true;
+        entry2.truncatedAtSeq = this.nextBufferSeq;
+        return;
+      }
+      const next = frames.filter((frame) => frame.at >= validAfter);
+      if (next.length === 0) {
+        this.deleteThread(id7);
+        return;
+      }
+      if (next.length < frames.length) {
         entry2.truncated = true;
         entry2.truncatedAtSeq = this.nextBufferSeq;
       }
@@ -110716,19 +110954,30 @@ var CodexFrameBuffer = class {
       if (entry2 !== void 0) pruneEntry(threadId, entry2);
       return;
     }
+    this.lastGlobalPruneAt = now;
     for (const [id7, entry2] of this.recentFrames) {
       pruneEntry(id7, entry2);
     }
   }
-  evictExcessBufferedThreads() {
+  evictExcessBufferedThreads(now = Date.now()) {
+    if (this.recentFrames.size <= this.maxThreads) return;
+    this.pruneFrameBuffer(void 0, now);
     while (this.recentFrames.size > this.maxThreads) {
       const oldest = this.recentFrames.keys().next().value;
       if (oldest === void 0) break;
-      this.recentFrames.delete(oldest);
+      this.deleteThread(oldest);
     }
   }
 };
+function hasUnorderedTimestamps(frames) {
+  for (let i = 1; i < frames.length; i += 1) {
+    if (frames[i].at < frames[i - 1].at) return true;
+  }
+  return false;
+}
 function isOversizedCodexFrame(frame) {
+  const envelopeBudget = CODEX_ENVELOPE_UPPER_BOUND_BYTES + frame.method.length * 6;
+  if (!mayExceedJsonUtf8Limit(frame.params, MAX_SECURE_MESSAGE_BYTES - envelopeBudget)) return false;
   return encodeMessage(createEvent("codex.app.frame", { streamId: MAX_STREAM_ID_PROBE, frame })).byteLength > MAX_SECURE_MESSAGE_BYTES;
 }
 
@@ -111069,7 +111318,7 @@ function imageLengthInFrame(method, params) {
   }
   return total;
 }
-function imageFrameParts(event2, data2, limit) {
+function encodeImageFrameParts(event2, data2, limit) {
   const { method, params } = data2.frame;
   const id7 = randomUUID16();
   const meta3 = imageFragmentSchema.safeParse({ method, id: id7, index: 0, count: 2 }).data;
@@ -111091,10 +111340,15 @@ function imageFrameParts(event2, data2, limit) {
       imageFragment: { ...meta3, index, count },
       frame: { method: "dsh/imageFragment", params: json2.slice(index * size2, (index + 1) * size2) }
     };
-    if (encodeMessage(createEvent(event2, part)).length > limit) return;
-    parts.push(part);
+    const message = createEvent(event2, part);
+    const bytes = encodeMessage(message);
+    if (bytes.byteLength > limit) return;
+    parts.push({ data: part, encoded: { message, bytes } });
   }
   return parts;
+}
+function imageFrameParts(event2, data2, limit) {
+  return encodeImageFrameParts(event2, data2, limit)?.map((part) => part.data);
 }
 
 // packages/plugin/src/compact-bot-round.ts
@@ -111660,6 +111914,17 @@ var PeerTransferStore = class {
   }
 };
 
+// packages/plugin/src/encoded-message.ts
+var encodedPublishHandlers = /* @__PURE__ */ new WeakMap();
+function attachEncodedPublish(publish, publishEncoded) {
+  encodedPublishHandlers.set(publish, publishEncoded);
+  return publish;
+}
+function publishWithEncoded(publish, event2, data2, encoded) {
+  const fast = encodedPublishHandlers.get(publish);
+  return fast !== void 0 ? fast(event2, data2, encoded) : publish(event2, data2);
+}
+
 // packages/plugin/src/codex/peer-bridge.ts
 var streamOpenSchema = external_exports.object({
   streamId: external_exports.string().min(1).max(128),
@@ -111880,11 +112145,18 @@ var CodexPeerBridge = class {
   }
   async publishFrame(data2) {
     const limit = this.context.maxSecureMessageBytes?.() ?? MAX_SECURE_MESSAGE_BYTES;
-    const parts = encodeMessage(createEvent("codex.app.frame", data2)).byteLength <= limit ? [data2] : imageFrameParts("codex.app.frame", data2, limit);
+    const eventMessage = createEvent("codex.app.frame", data2);
+    const encodedEvent = encodeMessage(eventMessage);
+    if (encodedEvent.byteLength <= limit) {
+      this.requireOpen();
+      await publishWithEncoded(this.publish, "codex.app.frame", data2, { message: eventMessage, bytes: encodedEvent });
+      return true;
+    }
+    const parts = encodeImageFrameParts("codex.app.frame", data2, limit);
     if (!parts) return false;
     for (const part of parts) {
       this.requireOpen();
-      await this.publish("codex.app.frame", part);
+      await publishWithEncoded(this.publish, "codex.app.frame", part.data, part.encoded);
     }
     return true;
   }
@@ -117309,6 +117581,13 @@ function parseInitializeMetadata(result) {
   const sessionCaps = isRecord18(caps.sessionCapabilities) ? caps.sessionCapabilities : isRecord18(caps.session_capabilities) ? caps.session_capabilities : void 0;
   const rawMeta = isRecord18(result._meta) ? result._meta : isRecord18(caps._meta) ? caps._meta : void 0;
   const steering = isRecord18(rawMeta?.steering) && rawMeta.steering.supported === true;
+  const rawCapsMeta = isRecord18(caps._meta) ? caps._meta : void 0;
+  const rawAntigravityMeta = isRecord18(rawCapsMeta?.antigravity) ? rawCapsMeta.antigravity : void 0;
+  const antigravityMeta = rawAntigravityMeta ? {
+    ...typeof rawAntigravityMeta.autoReview === "boolean" ? { autoReview: rawAntigravityMeta.autoReview } : {},
+    ...typeof rawAntigravityMeta.turnUsage === "boolean" ? { turnUsage: rawAntigravityMeta.turnUsage } : {},
+    ...typeof rawAntigravityMeta.tier === "boolean" ? { tier: rawAntigravityMeta.tier } : {}
+  } : void 0;
   const rawInfo = isRecord18(result.agentInfo) ? result.agentInfo : void 0;
   const authMethods = Array.isArray(result.authMethods) ? result.authMethods.flatMap((item) => {
     if (!isRecord18(item) || typeof item.id !== "string" || typeof item.name !== "string") return [];
@@ -117350,7 +117629,8 @@ function parseInitializeMetadata(result) {
           ...isRecord18(sessionCaps.additionalDirectories) || sessionCaps.additionalDirectories === true ? { additionalDirectories: true } : {}
         }
       } : {},
-      ...steering ? { steering: true } : {}
+      ...steering ? { steering: true } : {},
+      ...antigravityMeta && Object.keys(antigravityMeta).length > 0 ? { antigravity: antigravityMeta } : {}
     },
     authMethods
   };
@@ -117675,18 +117955,41 @@ var CursorAcpClient = class {
   evictSessionState(sessionId) {
     this.modelStates.delete(sessionId);
     this.sessionCommands.delete(sessionId);
+    this.sessionContextUsage.delete(sessionId);
     this.loadingSessions.delete(sessionId);
     this.reconcilingSessions.delete(sessionId);
   }
   sessionMetadata(sessionId) {
     const state2 = this.modelStates.get(sessionId);
+    const contextUsage = this.lastContextUsage(sessionId);
     return {
       models: state2?.catalog(),
       modes: state2?.modesCatalog(),
-      commands: this.sessionCommands.get(sessionId)
+      commands: this.sessionCommands.get(sessionId),
+      ...contextUsage !== void 0 ? { contextUsage } : {}
     };
   }
+  seedSessionMetadata(sessionId, metadata) {
+    if (metadata?.commands && metadata.commands.length > 0 && !this.sessionCommands.has(sessionId)) {
+      this.sessionCommands.set(sessionId, [...metadata.commands]);
+      if (this.sessionCommands.size > MAX_SESSION_COMMANDS) {
+        const oldest = this.sessionCommands.keys().next().value;
+        if (oldest !== void 0) this.sessionCommands.delete(oldest);
+      }
+    }
+    if (metadata?.contextUsage !== void 0 && !this.sessionContextUsage.has(sessionId)) {
+      this.sessionContextUsage.set(sessionId, { ...metadata.contextUsage });
+      if (this.sessionContextUsage.size > MAX_SESSION_COMMANDS) {
+        const oldest = this.sessionContextUsage.keys().next().value;
+        if (oldest !== void 0) this.sessionContextUsage.delete(oldest);
+      }
+    }
+  }
+  lastContextUsage(sessionId) {
+    return this.sessionContextUsage.get(sessionId);
+  }
   sessionCommands = /* @__PURE__ */ new Map();
+  sessionContextUsage = /* @__PURE__ */ new Map();
   initMetadata;
   lastAuthDiagnostic;
   authConfirmed = false;
@@ -117835,9 +118138,10 @@ var CursorAcpClient = class {
       this.write({ jsonrpc: "2.0", method, params });
       return {};
     }
-    const budget = timeoutMs ?? (method === "session/prompt" ? ACP_PROMPT_TIMEOUT_MS : method === "session/load" ? ACP_HISTORY_LOAD_TIMEOUT_MS : ACP_REQUEST_TIMEOUT_MS);
-    const provisionalLoad = Boolean(backend && method === "session/load" && id7 && !this.modelStates.has(id7));
-    const trackingLoad = Boolean(backend && method === "session/load" && id7);
+    const isAttachMethod = method === "session/load" || method === "session/resume";
+    const budget = timeoutMs ?? (method === "session/prompt" ? ACP_PROMPT_TIMEOUT_MS : isAttachMethod ? ACP_HISTORY_LOAD_TIMEOUT_MS : ACP_REQUEST_TIMEOUT_MS);
+    const provisionalLoad = Boolean(backend && isAttachMethod && id7 && !this.modelStates.has(id7));
+    const trackingLoad = Boolean(backend && isAttachMethod && id7);
     if (provisionalLoad && backend && id7) {
       this.modelStates.set(id7, new AcpSessionModelState(backend));
     }
@@ -117846,19 +118150,25 @@ var CursorAcpClient = class {
     try {
       result = await this.request(method, params, budget);
     } catch (error62) {
-      if (provisionalLoad && id7) this.modelStates.delete(id7);
+      if (provisionalLoad && id7) {
+        this.modelStates.delete(id7);
+        this.sessionContextUsage.delete(id7);
+      }
       throw error62;
     } finally {
       if (trackingLoad && id7) this.loadingSessions.delete(id7);
     }
-    if (backend && (method === "session/new" || method === "session/load" || method === "session/fork")) {
+    if (backend && (method === "session/new" || isAttachMethod || method === "session/fork")) {
       const returnedId = isRecord20(result) && typeof result.sessionId === "string" ? result.sessionId : void 0;
-      const sessionId = method === "session/load" ? id7 : returnedId;
+      const sessionId = isAttachMethod ? id7 : returnedId;
       if (!this.ready || !sessionId || returnedId && returnedId !== sessionId) {
-        if (provisionalLoad && id7) this.modelStates.delete(id7);
+        if (provisionalLoad && id7) {
+          this.modelStates.delete(id7);
+          this.sessionContextUsage.delete(id7);
+        }
         throw new CursorAcpError("ACP_INVALID_SESSION", "ACP returned an invalid session.");
       }
-      const state2 = (method === "session/load" ? this.modelStates.get(sessionId) : void 0) ?? new AcpSessionModelState(backend);
+      const state2 = (isAttachMethod ? this.modelStates.get(sessionId) : void 0) ?? new AcpSessionModelState(backend);
       state2.update(result);
       this.modelStates.set(sessionId, state2);
       if (this.options.enforceSafeSessionDefaults && state2.hasUnsafeState()) {
@@ -117867,6 +118177,7 @@ var CursorAcpClient = class {
         } catch (err5) {
           this.modelStates.delete(sessionId);
           this.sessionCommands.delete(sessionId);
+          this.sessionContextUsage.delete(sessionId);
           this.markAuthConfirmed();
           throw new CursorAcpError("COPILOT_UNSAFE_SESSION_STATE", err5 instanceof Error ? err5.message : String(err5), { cause: err5 });
         }
@@ -117902,6 +118213,7 @@ var CursorAcpClient = class {
     this.authConfirmed = false;
     this.modelStates.clear();
     this.sessionCommands.clear();
+    this.sessionContextUsage.clear();
     this.loadingSessions.clear();
     this.reconcilingSessions.clear();
     this.rpc.failPending(new CursorAcpError(this.code("CLOSED"), `${this.adapterLabel} ACP was closed.`));
@@ -117979,6 +118291,7 @@ var CursorAcpClient = class {
       this.authConfirmed = false;
       this.modelStates.clear();
       this.sessionCommands.clear();
+      this.sessionContextUsage.clear();
       this.loadingSessions.clear();
       this.reconcilingSessions.clear();
       this.rpc.failPending(new CursorAcpError(this.code("ACP_EXITED"), `${this.adapterLabel} ACP exited unexpectedly.`));
@@ -118019,6 +118332,7 @@ var CursorAcpClient = class {
       this.authConfirmed = false;
       this.modelStates.clear();
       this.sessionCommands.clear();
+      this.sessionContextUsage.clear();
       this.loadingSessions.clear();
       this.reconcilingSessions.clear();
       if (this.process === child) this.process = void 0;
@@ -118071,6 +118385,17 @@ var CursorAcpClient = class {
             }
           }
         };
+      } else if (isRecord20(params.update) && params.update.sessionUpdate === "usage_update") {
+        const used = params.update.used;
+        const size2 = params.update.size;
+        if (typeof used === "number" && Number.isFinite(used) && used >= 0 && typeof size2 === "number" && Number.isFinite(size2) && size2 > 0) {
+          this.sessionContextUsage.delete(params.sessionId);
+          this.sessionContextUsage.set(params.sessionId, { used, size: size2 });
+          if (this.sessionContextUsage.size > MAX_SESSION_COMMANDS) {
+            const oldest = this.sessionContextUsage.keys().next().value;
+            if (oldest !== void 0) this.sessionContextUsage.delete(oldest);
+          }
+        }
       } else if (isRecord20(params.update) && params.update.sessionUpdate === "available_commands_update") {
         this.sessionCommands.delete(params.sessionId);
         this.sessionCommands.set(params.sessionId, parseAvailableCommands(params.update, backend));
@@ -118131,6 +118456,7 @@ var CursorAcpClient = class {
     this.authConfirmed = false;
     this.modelStates.clear();
     this.sessionCommands.clear();
+    this.sessionContextUsage.clear();
     this.loadingSessions.clear();
     this.reconcilingSessions.clear();
     this.rpc.failPending(new CursorAcpError(code, `${this.adapterLabel} ACP communication failed.`, { cause }));
@@ -120398,14 +120724,18 @@ var ClaudeAcpClient = class extends CursorAcpClient {
       const budget = timeoutMs ?? ACP_HISTORY_LOAD_TIMEOUT_MS;
       const gen = this.beginLoadSuppression(id7);
       let responded = false;
+      const attachMethod = this.capabilities().sessionCapabilities?.resume === true ? "session/resume" : method;
+      const attachParams = attachMethod === "session/resume" ? sanitizeResumeParams(params, id7) : params;
       const load = Promise.all([closing, eviction]).then(() => {
         if (this.shuttingDown) throw new CursorAcpError("ACP_CLOSED", `${this.label} ACP is closed.`);
-        return super.call(method, params, budget);
+        return super.call(attachMethod, attachParams, budget);
       }).then((result) => {
         responded = true;
         this.assertLoaded(result, id7);
         this.loads.delete(id7);
+        const cachedHistory = this.historyMetadata.get(id7);
         this.rememberLive(id7, result);
+        this.seedSessionMetadata(id7, cachedHistory);
         this.historyMetadata.delete(id7);
         this.clearLoadSuppression(id7, gen);
         return result;
@@ -120617,7 +120947,12 @@ var ClaudeAcpClient = class extends CursorAcpClient {
       if (overflow) throw new CursorAcpError("ACP_HISTORY_TOO_LARGE", `${this.label} history exceeds the transfer limit.`);
       const folded = accumulator.finish();
       if (folded.overflow) throw new CursorAcpError("ACP_HISTORY_TOO_LARGE", `${this.label} history exceeds the transfer limit.`);
-      await this.populateHistoryMetadata(sessionId, (method, params) => super.call(method, params), signal);
+      await this.populateHistoryMetadata(
+        sessionId,
+        (method, params) => super.call(method, params),
+        signal,
+        () => this.lastContextUsage(sessionId)
+      );
       if (folded.truncated) {
         this.historyLogger?.info(`${this.label} history truncated to recent turns within transfer budget`, {
           retainedEvents: folded.events.length
@@ -120639,7 +120974,7 @@ var ClaudeAcpClient = class extends CursorAcpClient {
       this.historyReading = false;
     }
   }
-  async populateHistoryMetadata(sessionId, callMetadata, signal) {
+  async populateHistoryMetadata(sessionId, callMetadata, signal, readContextUsage) {
     const [modelsRaw, modesRaw, commandsRaw] = await Promise.all([
       callMetadata("dsh/sessionModels", { sessionId }).catch(() => void 0),
       callMetadata("dsh/sessionModes", { sessionId }).catch(() => void 0),
@@ -120649,10 +120984,11 @@ var ClaudeAcpClient = class extends CursorAcpClient {
     const models = isRecord22(modelsRaw) ? modelsRaw : void 0;
     const modes = isRecord22(modesRaw) && Array.isArray(modesRaw.availableModes) ? modesRaw : void 0;
     const commands = isRecord22(commandsRaw) && Array.isArray(commandsRaw.commands) && commandsRaw.commands.length > 0 ? commandsRaw.commands : void 0;
-    this.rememberHistoryMetadata(sessionId, { models, modes, commands });
+    const contextUsage = readContextUsage?.();
+    this.rememberHistoryMetadata(sessionId, { models, modes, commands, contextUsage });
   }
   rememberHistoryMetadata(id7, metadata) {
-    if (metadata.models === void 0 && metadata.modes === void 0 && metadata.commands === void 0) return;
+    if (metadata.models === void 0 && metadata.modes === void 0 && metadata.commands === void 0 && metadata.contextUsage === void 0) return;
     this.historyMetadata.delete(id7);
     this.historyMetadata.set(id7, metadata);
     if (this.historyMetadata.size > MAX_HISTORY_METADATA) {
@@ -120779,7 +121115,12 @@ var ClaudeAcpClient = class extends CursorAcpClient {
       if (overflow) throw new CursorAcpError("ACP_HISTORY_TOO_LARGE", `${this.label} history exceeds the transfer limit.`);
       const folded = accumulator.finish();
       if (folded.overflow) throw new CursorAcpError("ACP_HISTORY_TOO_LARGE", `${this.label} history exceeds the transfer limit.`);
-      await this.populateHistoryMetadata(sessionId, (method, params) => reader.call(method, params), signal);
+      await this.populateHistoryMetadata(
+        sessionId,
+        (method, params) => reader.call(method, params),
+        signal,
+        () => reader.lastContextUsage(sessionId)
+      );
       if (folded.truncated) {
         this.historyLogger?.info(`${this.label} history truncated to recent turns within transfer budget`, {
           retainedEvents: folded.events.length
@@ -120821,6 +121162,14 @@ var ClaudeAcpClient = class extends CursorAcpClient {
     this.live.clear();
   }
 };
+function sanitizeResumeParams(params, sessionId) {
+  const record15 = isRecord22(params) ? params : {};
+  return {
+    sessionId,
+    ...typeof record15.cwd === "string" ? { cwd: record15.cwd } : {},
+    mcpServers: Array.isArray(record15.mcpServers) ? record15.mcpServers : []
+  };
+}
 function isRecord22(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -121128,10 +121477,10 @@ function parseAgyModels(output2) {
     const match = line.match(/^([A-Za-z0-9_.-]{1,128})\t([^\t]{1,256})$/);
     if (!match) continue;
     const wireId = match[1];
-    const suffix = wireId.match(/-(low|medium|high|xhigh|max|thinking)$/)?.[1];
+    const suffix = wireId.match(/-(none|low|medium|high|xhigh|max|thinking)$/)?.[1];
     const effort = suffix ?? (/\(Thinking\)$/i.test(match[2]) ? "thinking" : void 0);
     const id7 = suffix ? wireId.slice(0, -(suffix.length + 1)) : wireId;
-    const model = models.get(id7) ?? { id: id7, name: match[2].replace(/\s+\((Low|Medium|High|Xhigh|Max|Thinking)\)$/i, "") };
+    const model = models.get(id7) ?? { id: id7, name: match[2].replace(/\s+\((None|Low|Medium|High|Xhigh|Max|Thinking)\)$/i, "") };
     if (effort) {
       model.reasoning ??= { efforts: [], defaultEffort: effort };
       if (!model.reasoning.efforts.some((item) => item.id === effort)) model.reasoning.efforts.push({ id: effort, name: effort[0].toUpperCase() + effort.slice(1) });
@@ -122359,6 +122708,7 @@ var AntigravityNativeAcpClient = class extends ClaudeAcpClient {
   constructor(binary = "agy", logger2, spawnAcp, options = {}) {
     super(binary, logger2, spawnAcp, {
       ...options,
+      deferAuthConfirmation: true,
       args: options.args && options.args.length > 0 && !isLegacyAntigravityStreamJsonArgs(options.args) ? options.args : ["acp"]
     }, "antigravity");
   }
@@ -124045,8 +124395,10 @@ var AcpPeerBridge = class {
       for await (const value of source) {
         if (controller.signal.aborted || this.closed || this.streams.get(streamId)?.token !== token) break;
         const data2 = { streamId, frame: { method: "dsh/workspaceTool", params: { value } } };
-        if (encodeMessage(createEvent("agent.acp.frame", data2)).byteLength > this.maxSecureMessageBytes()) throw new Error("Oversized workspace tool frame");
-        await this.publish("agent.acp.frame", data2);
+        const eventMessage = createEvent("agent.acp.frame", data2);
+        const encodedEvent = encodeMessage(eventMessage);
+        if (encodedEvent.byteLength > this.maxSecureMessageBytes()) throw new Error("Oversized workspace tool frame");
+        await publishWithEncoded(this.publish, "agent.acp.frame", data2, { message: eventMessage, bytes: encodedEvent });
       }
     } catch {
       reason = "failed";
@@ -124141,7 +124493,17 @@ var AcpPeerBridge = class {
     const closed = this.transfers.close(params.transferId) || controller !== void 0;
     return { closed, transferId: params.transferId };
   }
-  async publishInbound(sessionId, frame, replayed = false) {
+  prepareInbound(sessionId, frame, replayed = false) {
+    const data2 = {
+      streamId: `session:${sessionId}`,
+      frame,
+      hostTurnActive: this.domain.hasTurnInFlight(sessionId),
+      ...replayed ? { replayed: true } : {}
+    };
+    const message = createEvent("agent.acp.frame", data2);
+    return { data: data2, encoded: { message, bytes: encodeMessage(message) } };
+  }
+  async publishInbound(sessionId, frame, replayed = false, prepared) {
     if (this.closed) throw new RpcError("ACP_CONNECTION_CLOSED", "The ACP connection is closed.");
     const streamIds = [...this.streams.entries()].filter(([id7, entry2]) => !this.toolControllers.has(id7) && entry2.sessionId === sessionId).map(([streamId]) => streamId);
     if (streamIds.length === 0) {
@@ -124149,14 +124511,9 @@ var AcpPeerBridge = class {
         method: frame.method
       });
     }
-    const data2 = {
-      streamId: `session:${sessionId}`,
-      frame,
-      hostTurnActive: this.domain.hasTurnInFlight(sessionId),
-      ...replayed ? { replayed: true } : {}
-    };
+    const inbound = prepared ?? this.prepareInbound(sessionId, frame, replayed);
     const limit = this.maxSecureMessageBytes();
-    const parts = encodeMessage(createEvent("agent.acp.frame", data2)).byteLength <= limit ? [data2] : imageFrameParts("agent.acp.frame", data2, limit);
+    const parts = inbound.encoded.bytes.byteLength <= limit ? [inbound] : encodeImageFrameParts("agent.acp.frame", inbound.data, limit);
     if (!parts) {
       for (const streamId of streamIds) {
         this.streams.delete(streamId);
@@ -124168,7 +124525,7 @@ var AcpPeerBridge = class {
     try {
       for (const part of parts) {
         if (this.closed) return;
-        await this.publish("agent.acp.frame", part);
+        await publishWithEncoded(this.publish, "agent.acp.frame", part.data, part.encoded);
       }
     } catch (error62) {
       this.logger?.warn("ACP frame publish failed", {
@@ -124479,7 +124836,11 @@ var DEFAULT_RESTART_DELAYS_MS2 = [1e3, 2e3, 4e3, 8e3, 15e3];
 var STRICT_CATALOG_BACKENDS2 = /* @__PURE__ */ new Set(["pi", "claude", "opencode", "hermes", "kimi", "copilot"]);
 var ACP_DIRECTORY_ENTRY_LIMIT = 500;
 var MAX_BUFFERED_ACP_FRAMES = 200;
+var MAX_BUFFERED_ACP_SESSIONS = 64;
 var ACP_FRAME_BUFFER_TTL_MS = 5 * 6e4;
+var ACP_BUFFER_GLOBAL_PRUNE_INTERVAL_MS = 3e4;
+var ACP_BUFFER_WARN_INTERVAL_MS = 1e4;
+var ACP_ENVELOPE_UPPER_BOUND_BYTES = 512;
 var MAX_TURN_CATCH_UP_FRAMES = 120;
 var CATCH_UP_SESSION_UPDATES = /* @__PURE__ */ new Set([
   "agent_thought_chunk",
@@ -124557,6 +124918,9 @@ var AcpRemoteGateway = class {
   inboundChain = Promise.resolve();
   /** Catch-up buffer for turns that finish while the Client is reconnecting. */
   recentFrames = /* @__PURE__ */ new Map();
+  unorderedFrameLists = /* @__PURE__ */ new WeakSet();
+  bufferWarnState = /* @__PURE__ */ new Map();
+  lastBufferGlobalPruneAt = 0;
   /** Per-prompt live updates; attached to prompt_completed when streaming was lossy. */
   promptsInProgress = /* @__PURE__ */ new Map();
   cancelledSessions = /* @__PURE__ */ new Set();
@@ -125203,7 +125567,8 @@ var AcpRemoteGateway = class {
           ...persistedPreset ? { permissionPreset: persistedPreset } : {},
           ...cachedMeta?.models !== void 0 ? { models: cachedMeta.models } : {},
           ...nonEmptyModes ? { modes: nonEmptyModes } : {},
-          ...cachedMeta?.commands && cachedMeta.commands.length > 0 ? { commands: cachedMeta.commands } : {}
+          ...cachedMeta?.commands && cachedMeta.commands.length > 0 ? { commands: cachedMeta.commands } : {},
+          ...cachedMeta?.contextUsage !== void 0 ? { contextUsage: cachedMeta.contextUsage } : {}
         };
       }
       if (backend !== "antigravity") {
@@ -125438,6 +125803,10 @@ var AcpRemoteGateway = class {
       if (!caps?.sessionCapabilities?.fork) {
         throw new RpcError("METHOD_NOT_ALLOWED", `The ${backend} ACP backend does not support session fork.`);
       }
+      const messageId = typeof call2.params.messageId === "string" ? call2.params.messageId.trim() : void 0;
+      if (messageId !== void 0 && (backend !== "antigravity" || !(caps.sessionCapabilities?.resume === true || caps.antigravity !== void 0))) {
+        throw new RpcError("METHOD_NOT_ALLOWED", "Per-message session fork is not supported by this ACP backend.");
+      }
       if (!this.sessionCwds.has(sessionId)) {
         if (this.requiresCatalogCwd(backend)) {
           await this.catalogSessionCwd(backend, sessionId);
@@ -125452,7 +125821,11 @@ var AcpRemoteGateway = class {
         await acp.call("session/load", { sessionId, cwd: session2.cwd, mcpServers: [] }, ACP_HISTORY_LOAD_TIMEOUT_MS);
         assertCurrent();
       }
-      const result = await acp.call("session/fork", { sessionId, ...session2 ? { cwd: session2.cwd } : {} });
+      const result = await acp.call("session/fork", {
+        sessionId,
+        ...session2 ? { cwd: session2.cwd } : {},
+        ...messageId !== void 0 ? { _meta: { jetbrains: { air: { fork: { messageId } } } } } : {}
+      });
       assertCurrent();
       const forkedId = readSessionId(result);
       if (forkedId !== void 0) {
@@ -125636,7 +126009,9 @@ var AcpRemoteGateway = class {
         return;
       }
       const stopReason = isRecord28(result) && typeof result.stopReason === "string" ? result.stopReason : "end_turn";
-      const usage = isRecord28(result) ? sanitizeUsage(result.usage) : void 0;
+      const primaryUsage = isRecord28(result) ? sanitizeUsage(result.usage) : void 0;
+      const turnUsage = isRecord28(result) && isRecord28(result._meta) && isRecord28(result._meta.antigravity) ? sanitizeUsage(result._meta.antigravity.turnUsage) : void 0;
+      const usage = primaryUsage !== void 0 || turnUsage !== void 0 ? { ...turnUsage, ...primaryUsage } : void 0;
       const catchUp = takeTurnCatchUp(this.turnCatchUp, sessionId);
       this.logger.info("ACP prompt finished", {
         sessionId: shortSessionId(sessionId),
@@ -126045,7 +126420,10 @@ var AcpRemoteGateway = class {
       const index = pending?.indexOf(frame) ?? -1;
       if (pending === void 0 || index === -1) continue;
       pending.splice(index, 1);
-      if (pending.length === 0) this.recentFrames.delete(sessionId);
+      if (pending.length === 0) {
+        this.recentFrames.delete(sessionId);
+        this.bufferWarnState.delete(sessionId);
+      }
       const resolved = this.resolveReplayedFrame(connectionId, peer, sessionId, frame);
       if (isOversizedAcpFrame(sessionId, resolved, maxBytes2)) {
         this.logger.warn("Skipped oversized buffered ACP frame during replay", {
@@ -126113,6 +126491,7 @@ var AcpRemoteGateway = class {
       this.preparingPrompts.delete(id7);
       this.sessionBackends.delete(id7);
       this.recentFrames.delete(id7);
+      this.bufferWarnState.delete(id7);
       this.turnCatchUp.delete(id7);
       this.sessionTitles.delete(id7);
       this.sessionTitleOverrides.delete(id7);
@@ -126187,6 +126566,8 @@ var AcpRemoteGateway = class {
     this.sessionOwners.clear();
     this.sessionBackends.clear();
     this.recentFrames.clear();
+    this.bufferWarnState.clear();
+    this.lastBufferGlobalPruneAt = 0;
     this.turnCatchUp.clear();
     this.promptsInProgress.clear();
     for (const preparation of this.preparingPrompts.values()) preparation.cancelled = true;
@@ -126518,7 +126899,10 @@ var AcpRemoteGateway = class {
   async publishToSession(sessionId, frame, originFrame) {
     const ownerId = this.sessionOwners.get(sessionId);
     const owner = ownerId === void 0 ? void 0 : this.peers.get(ownerId);
-    const oversized = isOversizedAcpFrame(sessionId, frame, this.sessionMaxSecureMessageBytes(sessionId, owner));
+    const maxBytes2 = this.sessionMaxSecureMessageBytes(sessionId, owner);
+    const outbound = owner !== void 0 && originFrame !== void 0 && ownerId === originFrame.origin.connectionId && (originFrame.origin.peer === void 0 || owner === originFrame.origin.peer) ? originFrame.build() : frame;
+    const prepared = owner !== void 0 && outbound === frame && typeof owner.prepareInbound === "function" ? owner.prepareInbound(sessionId, frame) : void 0;
+    const oversized = prepared !== void 0 ? prepared.encoded.bytes.byteLength > maxBytes2 || prepared.encoded.bytes.byteLength + MAX_ACP_REPLAY_ENVELOPE_DELTA_BYTES > maxBytes2 && isOversizedAcpFrame(sessionId, frame, maxBytes2) : isOversizedAcpFrame(sessionId, frame, maxBytes2);
     if (!oversized) this.recordTurnCatchUp(sessionId, frame);
     if (owner === void 0) {
       if (oversized) {
@@ -126528,12 +126912,11 @@ var AcpRemoteGateway = class {
         });
         return;
       }
-      this.bufferFrame(sessionId, frame, originFrame?.origin);
+      this.bufferFrame(sessionId, frame, originFrame?.origin, true);
       return;
     }
-    const outbound = originFrame !== void 0 && ownerId === originFrame.origin.connectionId && (originFrame.origin.peer === void 0 || owner === originFrame.origin.peer) ? originFrame.build() : frame;
     try {
-      await owner.publishInbound(sessionId, outbound);
+      await owner.publishInbound(sessionId, outbound, false, prepared);
     } catch (error62) {
       if (oversized || isResponseTooLarge(error62)) {
         const list2 = this.turnCatchUp.get(sessionId);
@@ -126544,7 +126927,7 @@ var AcpRemoteGateway = class {
         });
         return;
       }
-      this.bufferFrame(sessionId, frame, originFrame?.origin);
+      this.bufferFrame(sessionId, frame, originFrame?.origin, true);
     }
   }
   sessionMaxSecureMessageBytes(sessionId, peer) {
@@ -126596,32 +126979,88 @@ var AcpRemoteGateway = class {
     list2.push({ method: frame.method, params: frame.params });
     while (list2.length > MAX_TURN_CATCH_UP_FRAMES) list2.shift();
   }
-  bufferFrame(sessionId, frame, origin) {
-    if (isOversizedAcpFrame(sessionId, frame, this.sessionMaxSecureMessageBytes(sessionId))) {
+  bufferFrame(sessionId, frame, origin, sizeChecked = false) {
+    if (!sizeChecked && isOversizedAcpFrame(sessionId, frame, this.sessionMaxSecureMessageBytes(sessionId))) {
       this.logger.warn("Dropped oversized ACP frame without buffering", {
         sessionId: shortSessionId(sessionId),
         method: frame.method
       });
       return;
     }
-    this.pruneFrameBuffer(sessionId);
+    const now = Date.now();
+    this.pruneFrameBuffer(sessionId, now);
+    if (now - this.lastBufferGlobalPruneAt >= ACP_BUFFER_GLOBAL_PRUNE_INTERVAL_MS || now < this.lastBufferGlobalPruneAt) {
+      this.pruneAllFrameBuffers(now);
+    }
     const list2 = this.recentFrames.get(sessionId) ?? [];
-    list2.push({ method: frame.method, params: frame.params, at: Date.now(), ...origin ? { origin } : {} });
-    while (list2.length > MAX_BUFFERED_ACP_FRAMES) list2.shift();
-    this.recentFrames.set(sessionId, list2);
-    this.logger.warn("Buffered ACP frame for later replay", {
-      sessionId: shortSessionId(sessionId),
-      method: frame.method,
-      buffered: list2.length
-    });
+    this.recentFrames.delete(sessionId);
+    const previous = list2.at(-1);
+    let unordered = this.unorderedFrameLists.has(list2);
+    if (previous !== void 0 && now < previous.at) unordered = true;
+    list2.push({ method: frame.method, params: frame.params, at: now, ...origin ? { origin } : {} });
+    const bounded = list2.length > MAX_BUFFERED_ACP_FRAMES ? list2.slice(list2.length - MAX_BUFFERED_ACP_FRAMES) : list2;
+    if (unordered) this.unorderedFrameLists.add(bounded);
+    this.recentFrames.set(sessionId, bounded);
+    this.evictExcessBufferedSessions(now);
+    const warnState = this.bufferWarnState.get(sessionId);
+    if (warnState === void 0 || now - warnState.at >= ACP_BUFFER_WARN_INTERVAL_MS || now < warnState.at) {
+      const suppressed = warnState?.suppressed ?? 0;
+      this.bufferWarnState.set(sessionId, { at: now, suppressed: 0 });
+      this.logger.warn("Buffered ACP frame for later replay", {
+        sessionId: shortSessionId(sessionId),
+        method: frame.method,
+        buffered: bounded.length,
+        ...suppressed > 0 ? { suppressed } : {}
+      });
+    } else {
+      warnState.suppressed += 1;
+    }
   }
-  pruneFrameBuffer(sessionId) {
+  pruneFrameBuffer(sessionId, now = Date.now()) {
     const list2 = this.recentFrames.get(sessionId);
     if (list2 === void 0) return;
-    const validAfter = Date.now() - ACP_FRAME_BUFFER_TTL_MS;
+    if (list2.length === 0) {
+      this.recentFrames.delete(sessionId);
+      this.bufferWarnState.delete(sessionId);
+      return;
+    }
+    const validAfter = now - ACP_FRAME_BUFFER_TTL_MS;
+    if (!this.unorderedFrameLists.has(list2)) {
+      if (list2[0].at >= validAfter) return;
+      if (list2[list2.length - 1].at < validAfter) {
+        this.recentFrames.delete(sessionId);
+        this.bufferWarnState.delete(sessionId);
+        return;
+      }
+      let firstValid = 1;
+      while (firstValid < list2.length && list2[firstValid].at < validAfter) firstValid += 1;
+      this.recentFrames.set(sessionId, list2.slice(firstValid));
+      return;
+    }
     const next = list2.filter((frame) => frame.at >= validAfter);
-    if (next.length === 0) this.recentFrames.delete(sessionId);
-    else this.recentFrames.set(sessionId, next);
+    if (next.length === 0) {
+      this.recentFrames.delete(sessionId);
+      this.bufferWarnState.delete(sessionId);
+    } else {
+      this.unorderedFrameLists.add(next);
+      this.recentFrames.set(sessionId, next);
+    }
+  }
+  pruneAllFrameBuffers(now) {
+    this.lastBufferGlobalPruneAt = now;
+    for (const sessionId of [...this.recentFrames.keys()]) {
+      this.pruneFrameBuffer(sessionId, now);
+    }
+  }
+  evictExcessBufferedSessions(now) {
+    if (this.recentFrames.size <= MAX_BUFFERED_ACP_SESSIONS) return;
+    this.pruneAllFrameBuffers(now);
+    while (this.recentFrames.size > MAX_BUFFERED_ACP_SESSIONS) {
+      const oldest = this.recentFrames.keys().next().value;
+      if (oldest === void 0) break;
+      this.recentFrames.delete(oldest);
+      this.bufferWarnState.delete(oldest);
+    }
   }
   async handleUnavailable(backend, code) {
     if (this.closed) return;
@@ -127144,15 +127583,31 @@ function sanitizeSessionResult(value) {
 }
 function sanitizeUsage(value) {
   if (!isRecord28(value)) return void 0;
-  const fields = ["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "cachedReadTokens", "cachedWriteTokens", "reasoningTokens", "thoughtTokens", "totalTokens"];
+  const aliases = [
+    ["inputTokens", "inputTokens"],
+    ["input_tokens", "inputTokens"],
+    ["outputTokens", "outputTokens"],
+    ["output_tokens", "outputTokens"],
+    ["cacheReadTokens", "cacheReadTokens"],
+    ["cache_read_tokens", "cacheReadTokens"],
+    ["cachedReadTokens", "cacheReadTokens"],
+    ["cached_read_tokens", "cacheReadTokens"],
+    ["cacheWriteTokens", "cacheWriteTokens"],
+    ["cache_write_tokens", "cacheWriteTokens"],
+    ["cachedWriteTokens", "cacheWriteTokens"],
+    ["cached_write_tokens", "cacheWriteTokens"],
+    ["reasoningTokens", "reasoningTokens"],
+    ["reasoning_tokens", "reasoningTokens"],
+    ["thoughtTokens", "reasoningTokens"],
+    ["thought_tokens", "reasoningTokens"],
+    ["totalTokens", "totalTokens"],
+    ["total_tokens", "totalTokens"]
+  ];
   const normalized = {};
-  for (const field of fields) {
-    const num = value[field];
-    if (typeof num === "number" && Number.isFinite(num) && num >= 0) {
-      if (field === "cachedReadTokens" && normalized.cacheReadTokens === void 0) normalized.cacheReadTokens = num;
-      else if (field === "cachedWriteTokens" && normalized.cacheWriteTokens === void 0) normalized.cacheWriteTokens = num;
-      else if (field === "thoughtTokens" && normalized.reasoningTokens === void 0) normalized.reasoningTokens = num;
-      else normalized[field] = num;
+  for (const [source, target3] of aliases) {
+    const num = value[source];
+    if (typeof num === "number" && Number.isFinite(num) && num >= 0 && normalized[target3] === void 0) {
+      normalized[target3] = num;
     }
   }
   return Object.keys(normalized).length > 0 ? normalized : void 0;
@@ -127290,7 +127745,10 @@ function errorCode3(error62) {
   return "CURSOR_UNAVAILABLE";
 }
 var OVERSIZED_FRAME_ERROR_CODES = /* @__PURE__ */ new Set(["RESPONSE_TOO_LARGE", "FRAME_TOO_LARGE", "PAYLOAD_TOO_LARGE"]);
+var MAX_ACP_REPLAY_ENVELOPE_DELTA_BYTES = 24;
 function isOversizedAcpFrame(sessionId, frame, maxBytes2 = MAX_SECURE_MESSAGE_BYTES) {
+  const envelopeBudget = ACP_ENVELOPE_UPPER_BOUND_BYTES + (sessionId.length + frame.method.length) * 6;
+  if (!mayExceedJsonUtf8Limit(frame.params, maxBytes2 - envelopeBudget)) return false;
   return encodeMessage(createEvent("agent.acp.frame", {
     streamId: `session:${sessionId}`,
     // Budget for the largest delivery envelope, including offline replay.
@@ -130229,7 +130687,7 @@ var ConnectionController = class {
     }
     const router = this.createRouter(
       { connectionId, peerDeviceId: channel.peerDeviceId, peerIdentityKey: channel.peerIdentityKey, memberRelayUpload: () => channel.memberRelayUpload === true, transportMode: () => channel.mode, enableLargeSecureMessages: channel.enableLargeSecureMessages?.bind(channel), maxSecureMessageBytes: () => channel.maxSecureMessageBytes ?? MAX_SECURE_MESSAGE_BYTES, sameLinkIpv6Endpoints: channel.sameLinkIpv6Endpoints?.bind(channel), lanWebAddress: channel.lanWebAddress?.bind(channel), createTransportUpgradeHost: channel.createTransportUpgradeHost?.bind(channel) },
-      (message) => this.sendTo(connectionId, channel, message)
+      (message, encoded) => this.sendTo(connectionId, channel, message, encoded)
     );
     const connection = {
       channel,
@@ -130283,7 +130741,9 @@ var ConnectionController = class {
     return connection?.channel.mode ?? (connection === void 0 ? "Disconnected" : "Relay");
   }
   async send(message) {
-    await Promise.all([...this.active.values()].map((connection) => this.sendConnection(connection, message)));
+    if (this.active.size === 0) return;
+    const encoded = encodeMessage(message);
+    await Promise.all([...this.active.values()].map((connection) => this.sendConnection(connection, message, encoded)));
   }
   revoke(deviceId) {
     const operation = this.acceptQueue.then(async () => {
@@ -130312,27 +130772,26 @@ var ConnectionController = class {
     try {
       const response = await connection.router.handle(message);
       if (!this.isActive(connection)) return;
-      const responseBytes = encodeMessage(response).byteLength;
-      let outbound;
+      const encodedResponse = encodeMessage(response);
       const limit = connection.channel.maxSecureMessageBytes ?? MAX_SECURE_MESSAGE_BYTES;
-      if (responseBytes <= limit) {
-        outbound = response;
+      if (encodedResponse.byteLength <= limit) {
+        await this.deliverToChannel(connection.channel, response, encodedResponse);
       } else {
         const endpoint = extractEndpoint(message);
         this.logger?.warn("host response exceeds secure channel", {
           endpoint,
-          bytes: responseBytes,
+          bytes: encodedResponse.byteLength,
           limit
         });
-        outbound = createRpcError(
+        const outbound = createRpcError(
           message.id,
           "RESPONSE_TOO_LARGE",
           "The Host response is too large for the secure Remote channel. Request a smaller page.",
           { maxBytes: limit },
           true
         );
+        await connection.channel.send(outbound);
       }
-      await connection.channel.send(outbound);
     } catch (error62) {
       this.logger?.warn("peer message handling failed; disconnecting", {
         peerDeviceId: shortId2(connection.channel.peerDeviceId),
@@ -130341,19 +130800,26 @@ var ConnectionController = class {
       await this.disconnect(connection);
     }
   }
-  async sendTo(connectionId, channel, message) {
+  async sendTo(connectionId, channel, message, encoded) {
     const connection = this.active.get(connectionId);
     if (connection === void 0 || connection.channel !== channel) {
       throw new Error("peer channel is not active");
     }
-    await this.sendConnection(connection, message);
+    await this.sendConnection(connection, message, encoded);
   }
-  async sendConnection(connection, message) {
+  async deliverToChannel(channel, message, encoded) {
+    if (encoded !== void 0 && channel.sendEncoded !== void 0) {
+      await channel.sendEncoded(message, encoded);
+    } else {
+      await channel.send(message);
+    }
+  }
+  async sendConnection(connection, message, encoded) {
     if (!this.isActive(connection)) {
       throw new Error("peer channel is not active");
     }
     try {
-      await connection.channel.send(message);
+      await this.deliverToChannel(connection.channel, message, encoded);
     } catch (error62) {
       this.logger?.warn("peer send failed; disconnecting", {
         peerDeviceId: shortId2(connection.channel.peerDeviceId),
@@ -130676,11 +131142,17 @@ var TransportUpgradeHost = class {
       throw new RpcError("CAPABILITY_NOT_SUPPORTED", "WebRTC is unavailable on this Host.");
     }
     let iceServers = [];
+    let iceFetchFailed = false;
     try {
       iceServers = await this.options.fetchIceServers(this.options.connectionId);
     } catch {
+      iceFetchFailed = true;
       iceServers = [];
     }
+    warnIfNoStunIceServer(this.options.logger, iceServers, {
+      attempt: "transport-upgrade",
+      reason: iceFetchFailed ? "fetch-failed" : void 0
+    });
     if (this.closed || epoch !== this.offerEpoch) {
       throw new RpcError("REQUEST_CONFLICT", "Transport upgrade offer was superseded.");
     }
@@ -131341,7 +131813,10 @@ var HostServerConnection = class {
           retryable: isRetryable(error62),
           ...error62 instanceof ServerApiError && error62.phase !== void 0 ? { phase: error62.phase } : {},
           ...error62 instanceof ServerApiError && error62.status !== void 0 ? { status: error62.status } : {},
-          ...error62 instanceof ServerApiError && error62.reason !== void 0 ? { reason: error62.reason } : {}
+          ...error62 instanceof ServerApiError && error62.reason !== void 0 ? { reason: error62.reason } : {},
+          ...error62 instanceof ControlConnectionError && error62.phase !== void 0 ? { phase: error62.phase } : {},
+          ...error62 instanceof ControlConnectionError && error62.closeCode !== void 0 ? { closeCode: error62.closeCode } : {},
+          ...error62 instanceof ControlConnectionError && error62.reason !== void 0 ? { reason: error62.reason } : {}
         });
         if (code === "UNSUPPORTED_VERSION") {
           this.logger.warn("Server does not support the Remote protocol version; automatic reconnect is paused.");
@@ -131389,10 +131864,14 @@ var HostServerConnection = class {
     this.heartbeatIntervalMs = DEFAULT_HEARTBEAT_INTERVAL_MS;
     this.webRtcNegotiateTimeoutMs = DEFAULT_WEBRTC_NEGOTIATE_TIMEOUT_MS;
     let reroute = false;
+    let opened = false;
     let acknowledged = false;
+    let onlineAt;
+    let sessionId;
     let retainOnClose = false;
     let invalidControl = false;
     let socketError;
+    let lastSocketErrorReason;
     let messageQueue = Promise.resolve();
     await new Promise((resolve13, reject) => {
       let settled = false;
@@ -131473,15 +131952,27 @@ var HostServerConnection = class {
             return;
           }
           if (event2.code === 4003 || event2.reason === "CONNECTION_REPLACED" || socketError === "CONNECTION_REPLACED") {
-            finish(new ControlConnectionError("CONNECTION_REPLACED", "Another instance connected with this Host identity."));
+            finish(new ControlConnectionError("CONNECTION_REPLACED", "Another instance connected with this Host identity.", {
+              ...acknowledged ? {} : { phase: opened ? "ws_hello" : "ws_upgrade" },
+              ...safeCloseCode(event2.code) === void 0 ? {} : { closeCode: safeCloseCode(event2.code) },
+              reason: "connection_replaced"
+            }));
             return;
           }
           if (event2.code === 4004 || event2.reason === "DEVICE_REVOKED" || socketError === "DEVICE_REVOKED" || this.terminalError === "DEVICE_REVOKED") {
-            finish(new ControlConnectionError("DEVICE_REVOKED", "The Server revoked this Host device."));
+            finish(new ControlConnectionError("DEVICE_REVOKED", "The Server revoked this Host device.", {
+              ...acknowledged ? {} : { phase: opened ? "ws_hello" : "ws_upgrade" },
+              ...safeCloseCode(event2.code) === void 0 ? {} : { closeCode: safeCloseCode(event2.code) },
+              reason: "device_revoked"
+            }));
             return;
           }
           if (event2.code === 4011 || event2.reason === "UNSUPPORTED_VERSION" || socketError === "UNSUPPORTED_VERSION" || this.terminalError === "UNSUPPORTED_VERSION") {
-            finish(new ControlConnectionError("UNSUPPORTED_VERSION", "The Server does not support the Remote protocol version."));
+            finish(new ControlConnectionError("UNSUPPORTED_VERSION", "The Server does not support the Remote protocol version.", {
+              ...acknowledged ? {} : { phase: opened ? "ws_hello" : "ws_upgrade" },
+              ...safeCloseCode(event2.code) === void 0 ? {} : { closeCode: safeCloseCode(event2.code) },
+              reason: "unsupported_version"
+            }));
             return;
           }
           if (!acknowledged && recoveryTickets.length && ([4008, 4012].includes(event2.code) || event2.code === 4002 && event2.reason === "recovery authorization rejected")) {
@@ -131493,7 +131984,11 @@ var HostServerConnection = class {
           const isAuthRejection = event2.code === 4002 && socketError !== "MEMBERSHIP_REQUIRED" || socketError === "AUTH_INVALID" || socketError === "TOKEN_EXPIRED" || event2.code === 4001 && (event2.reason === "AUTH_INVALID" || event2.reason === "TOKEN_EXPIRED");
           if (isAuthRejection) {
             if (this.authRecoveryAttempted) {
-              finish(new ControlConnectionError("AUTH_INVALID", "Server rejected refreshed credentials."));
+              finish(new ControlConnectionError("AUTH_INVALID", "Server rejected refreshed credentials.", {
+                ...acknowledged ? {} : { phase: opened ? "ws_hello" : "ws_upgrade" },
+                ...safeCloseCode(event2.code) === void 0 ? {} : { closeCode: safeCloseCode(event2.code) },
+                reason: classifyControlCloseReason(event2.code, event2.reason, socketError)
+              }));
               return;
             }
             this.terminalError = void 0;
@@ -131502,7 +131997,10 @@ var HostServerConnection = class {
                 this.api.refreshCredentials(credentials.accessToken),
                 new Promise((_, rejectRefresh) => {
                   refreshTimer = setTimeout(
-                    () => rejectRefresh(new ControlConnectionError("CONNECTION_FAILED", "Credential refresh timed out.")),
+                    () => rejectRefresh(new ControlConnectionError("CONNECTION_FAILED", "Credential refresh timed out.", {
+                      phase: "credential_refresh",
+                      reason: "timeout"
+                    })),
                     15e3
                   );
                 })
@@ -131523,6 +132021,18 @@ var HostServerConnection = class {
             if (settled) return;
             this.authRecoveryAttempted = true;
             this.terminalError = void 0;
+            if (acknowledged) {
+              const safeClose2 = safeCloseCode(event2.code);
+              this.logger.info("server control connection closed", {
+                code: safeControlLogCode(socketError ?? closeCode(event2.code), event2.code),
+                ...safeClose2 === void 0 ? {} : { closeCode: safeClose2 },
+                reason: classifyControlCloseReason(event2.code, event2.reason, socketError, lastSocketErrorReason),
+                ...sessionId === void 0 ? {} : { connectionSessionId: sessionId },
+                ...onlineAt === void 0 ? {} : { uptimeMs: Math.max(0, Date.now() - onlineAt) },
+                retainOnClose,
+                authRefreshed: true
+              });
+            }
             finish(new ControlConnectionError("CREDENTIALS_REFRESHED", "Retry hello with refreshed credentials."));
             return;
           }
@@ -131531,8 +132041,27 @@ var HostServerConnection = class {
             return;
           }
           const finalCode = socketError ?? closeCode(event2.code);
-          if (acknowledged && this.terminalError === void 0) this.terminalError = finalCode;
-          finish(acknowledged ? void 0 : new ControlConnectionError(finalCode, event2.reason || "Server control connection closed."));
+          const safeClose = safeCloseCode(event2.code);
+          const closeReason = classifyControlCloseReason(event2.code, event2.reason, socketError, lastSocketErrorReason);
+          if (acknowledged) {
+            if (this.terminalError === void 0) this.terminalError = finalCode;
+            this.logger.info("server control connection closed", {
+              code: safeControlLogCode(finalCode, event2.code),
+              ...safeClose === void 0 ? {} : { closeCode: safeClose },
+              reason: closeReason,
+              ...sessionId === void 0 ? {} : { connectionSessionId: sessionId },
+              ...onlineAt === void 0 ? {} : { uptimeMs: Math.max(0, Date.now() - onlineAt) },
+              retainOnClose,
+              ...reroute ? { reroute: true } : {}
+            });
+            finish();
+            return;
+          }
+          finish(new ControlConnectionError(finalCode, event2.reason || "Server control connection closed.", {
+            phase: opened ? "ws_hello" : "ws_upgrade",
+            ...safeClose === void 0 ? {} : { closeCode: safeClose },
+            reason: closeReason
+          }));
         };
         void close();
       };
@@ -131569,6 +132098,7 @@ var HostServerConnection = class {
       upgradeTimer.unref?.();
       socket.onopen = () => {
         if (settled || closing || this.socket !== socket) return;
+        opened = true;
         if (upgradeTimer !== void 0) {
           clearTimeout(upgradeTimer);
           upgradeTimer = void 0;
@@ -131619,6 +132149,8 @@ var HostServerConnection = class {
               throw new ControlConnectionError("INVALID_MESSAGE", "Server did not negotiate a transport capability.");
             }
             acknowledged = true;
+            onlineAt = Date.now();
+            sessionId = shortId3(payload.connectionSessionId);
             clearTimeout(helloTimer);
             armLiveness();
             if (this.rtcFactory === void 0 && this.rtcFactoryProvider !== void 0 && !this.config.forceRelay) {
@@ -131657,8 +132189,17 @@ var HostServerConnection = class {
           closeSocket(4008, "invalid control frame");
         });
       };
-      socket.onerror = () => {
-        if (!acknowledged) finish(new ControlConnectionError("CONNECTION_FAILED", "Unable to open the Server WebSocket."));
+      socket.onerror = (event2) => {
+        const reason = classifySocketErrorReason(event2);
+        if (reason !== "socket_error" || lastSocketErrorReason === void 0) {
+          lastSocketErrorReason = reason;
+        }
+        if (!acknowledged) {
+          finish(new ControlConnectionError("CONNECTION_FAILED", "Unable to open the Server WebSocket.", {
+            phase: opened ? "ws_hello" : "ws_upgrade",
+            reason
+          }));
+        }
       };
       socket.onclose = (event2) => {
         handleClose(event2);
@@ -131900,7 +132441,7 @@ var HostServerConnection = class {
         return this.rtcFactory;
       },
       fetchIceServers: async (id7) => {
-        const servers = await this.api.turnCredentials(id7, this.gatewayBaseUrl).catch(() => []);
+        const servers = await this.api.turnCredentials(id7, this.gatewayBaseUrl);
         return tunnel.preferredTransports.includes("turn") ? servers : stunOnlyIceServers(servers);
       },
       onReceiveSequencedCiphertext: (counter2, ciphertext, source) => {
@@ -132065,16 +132606,24 @@ var HostServerConnection = class {
       return;
     }
     let iceServers = [];
+    let iceFetchFailed = false;
     try {
       iceServers = await this.api.turnCredentials(tunnel.connectionId, this.gatewayBaseUrl);
     } catch (error62) {
+      iceFetchFailed = true;
       this.logger.warn("TURN credentials unavailable; trying direct candidates", {
         connectionId: shortId3(tunnel.connectionId),
         code: errorCode4(error62)
       });
     }
     if (this.stopped || this.tunnels.get(tunnel.connectionId) !== tunnel || tunnel.rtc !== void 0 || tunnel.channel !== void 0 || tunnel.transport !== "negotiating") return;
+    const fetchedIceServerCount = iceServers.length;
+    const fetchedHasStun = hasStunIceServer(iceServers);
     if (!tunnel.preferredTransports.includes("turn")) iceServers = stunOnlyIceServers(iceServers);
+    warnIfNoStunIceServer(this.logger, iceServers, {
+      connectionId: shortId3(tunnel.connectionId),
+      reason: iceFetchFailed ? "fetch-failed" : fetchedIceServerCount > 0 && !fetchedHasStun ? "no-stun" : void 0
+    });
     const rtc = new DshRtcDataChannelTransport({
       role: "responder",
       factory: this.rtcFactory,
@@ -132567,6 +133116,7 @@ var HostServerConnection = class {
   }
   waitBeforeRetry() {
     const delay2 = Math.round(Math.random() * this.config.reconnect.maxDelayMs);
+    this.logger.debug("server control reconnect scheduled", { delayMs: delay2 });
     return new Promise((resolve13) => {
       const timer2 = setTimeout(() => {
         this.retryWake = void 0;
@@ -132721,7 +133271,10 @@ var ServerNoiseChannel = class {
   }
   async send(message) {
     if (this.closed) throw new Error("secure channel is closed");
-    const encoded = encodeMessage(message);
+    await this.sendEncoded(message, encodeMessage(message));
+  }
+  async sendEncoded(message, encoded) {
+    if (this.closed) throw new Error("secure channel is closed");
     const priority = this.mode === "Relay" && (message.type !== "rpc.response" || encoded.byteLength <= LARGE_RPC_RESPONSE_PRIORITY_THRESHOLD_BYTES) ? "high" : "normal";
     await this.sends.run(encoded.byteLength, async () => {
       try {
@@ -132804,11 +133357,81 @@ var ServerNoiseChannel = class {
   }
 };
 var ControlConnectionError = class extends Error {
-  constructor(code, message) {
+  constructor(code, message, meta3 = {}) {
     super(message);
     this.code = code;
+    this.phase = meta3.phase;
+    this.closeCode = meta3.closeCode;
+    this.reason = meta3.reason;
   }
+  phase;
+  closeCode;
+  reason;
 };
+var KNOWN_CONTROL_CLOSE_REASONS = {
+  "server shutdown": "server_shutdown",
+  "heartbeat timeout": "heartbeat_timeout",
+  "rediscover gateway": "rediscover_gateway",
+  "upgrade timeout": "upgrade_timeout",
+  "hello timeout": "hello_timeout",
+  "hello rejected": "hello_rejected",
+  "invalid control frame": "invalid_control_frame",
+  "manual reconnect": "manual_reconnect",
+  "recovery authorization rejected": "recovery_authorization_rejected",
+  "device revoked": "device_revoked",
+  CONNECTION_FAILED: "connection_failed",
+  CONNECTION_REPLACED: "connection_replaced",
+  DEVICE_REVOKED: "device_revoked",
+  UNSUPPORTED_VERSION: "unsupported_version",
+  AUTH_INVALID: "auth_invalid",
+  TOKEN_EXPIRED: "token_expired",
+  RATE_LIMITED: "rate_limited",
+  MEMBERSHIP_REQUIRED: "membership_required"
+};
+var SAFE_SOCKET_ERROR_CODE_RE = /^(?:E[A-Z0-9_]{2,31}|ERR_TLS_[A-Z0-9_]{2,40}|CERT_[A-Z0-9_]{2,40}|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|UNABLE_TO_VERIFY_LEAF_SIGNATURE|UNABLE_TO_GET_ISSUER_CERT(?:_LOCALLY)?)$/;
+var SAFE_CONTROL_LOG_CODE_RE = /^[A-Z][A-Z0-9_]{2,63}$/;
+var UNEXPECTED_SERVER_RESPONSE_RE = /\bUnexpected server response:\s*([1-5]\d{2})\b/;
+function safeCloseCode(code) {
+  return Number.isSafeInteger(code) && code >= 0 && code <= 65535 ? code : void 0;
+}
+function safeControlLogCode(code, wsCloseCode) {
+  return SAFE_CONTROL_LOG_CODE_RE.test(code) ? code : closeCode(wsCloseCode);
+}
+function classifySocketErrorReason(event2) {
+  const err5 = typeof event2 === "object" && event2 !== null && "error" in event2 ? event2.error : event2;
+  if (typeof err5 === "object" && err5 !== null) {
+    const code = "code" in err5 ? err5.code : void 0;
+    if (typeof code === "string" && SAFE_SOCKET_ERROR_CODE_RE.test(code)) return code;
+    const message = "message" in err5 ? err5.message : void 0;
+    if (typeof message === "string") {
+      const status2 = UNEXPECTED_SERVER_RESPONSE_RE.exec(message)?.[1];
+      if (status2 !== void 0) return `http_${status2}`;
+    }
+  }
+  return "socket_error";
+}
+function classifyControlCloseReason(code, rawReason, socketError, socketErrorReason) {
+  if (socketError !== void 0 && Object.hasOwn(KNOWN_CONTROL_CLOSE_REASONS, socketError)) {
+    return KNOWN_CONTROL_CLOSE_REASONS[socketError];
+  }
+  const trimmed = typeof rawReason === "string" ? rawReason.trim() : "";
+  if (trimmed.length > 0 && Object.hasOwn(KNOWN_CONTROL_CLOSE_REASONS, trimmed)) {
+    return KNOWN_CONTROL_CLOSE_REASONS[trimmed];
+  }
+  if (code === 1006 && socketErrorReason !== void 0 && socketErrorReason !== "socket_error") {
+    return socketErrorReason;
+  }
+  if (code === 1e3) return "normal_closure";
+  if (code === 1001) return "going_away";
+  if (code === 1006) return "abnormal_closure";
+  if (code === 1011) return "server_error";
+  if (code === 1012) return "service_restart";
+  if (code === 1013) return "try_again_later";
+  if (code === 4007) return "rate_limited";
+  if (code === 4008) return "invalid_control_frame";
+  if (code === 4012) return "recovery_authorization_rejected";
+  return "closed";
+}
 function websocketUrl2(baseUrl) {
   const url2 = new URL(baseUrl);
   url2.protocol = url2.protocol === "https:" ? "wss:" : "ws:";
@@ -133278,14 +133901,14 @@ function stripArchivedSessionProjections(session2) {
   if (!isRecord31(session2)) return session2;
   const title = extractArchivedTitle(session2);
   const hasTitle = typeof session2.title === "string" && session2.title !== "";
-  const hasProjections = isRecord31(session2.projections);
-  if (!hasProjections && (hasTitle || title === void 0)) return session2;
+  const hasProjectionValues = isRecord31(session2.projections) && isRecord31(session2.projections.values);
+  if (!hasProjectionValues && (hasTitle || title === void 0)) return session2;
   return {
     ...session2,
     ...!hasTitle && title !== void 0 ? { title } : {},
-    ...hasProjections ? {
+    ...hasProjectionValues ? {
       projections: {
-        ...session2.projections.asOfSeq === void 0 ? {} : { asOfSeq: session2.projections.asOfSeq },
+        ...session2.projections,
         values: title === void 0 ? {} : { title }
       }
     } : {}
@@ -134729,11 +135352,13 @@ var HarnessRemoteBridge = class {
           hasValue: true,
           ...value === void 0 ? {} : { value: historyFollow && this.compactHistoryEnabled && isCompactSnapshot(value) ? compactHistory(value) : value }
         };
-        if (encodeMessage(createEvent("harness.remote.frame", frame)).byteLength > MAX_SECURE_MESSAGE_BYTES) {
+        const eventMessage = createEvent("harness.remote.frame", frame);
+        const encodedEvent = encodeMessage(eventMessage);
+        if (encodedEvent.byteLength > MAX_SECURE_MESSAGE_BYTES) {
           if (!transferFrames) throw new Error("Oversized Harness Remote frame");
           await this.transferStreamFrame(frame, signal);
         } else {
-          await this.publish("harness.remote.frame", frame);
+          await publishWithEncoded(this.publish, "harness.remote.frame", frame, { message: eventMessage, bytes: encodedEvent });
         }
       }
       if (signal.aborted) reason = "cancelled";
@@ -136120,6 +136745,10 @@ var hiveIncoming = external_exports.array(external_exports.union([
   external_exports.tuple([external_exports.literal("ack"), hiveChannel, nodeName, hiveChannel]),
   external_exports.tuple([external_exports.literal("close"), hiveChannel])
 ])).min(1).max(256);
+function allowedHiveOnlyFeed(name2) {
+  const own2 = name2.slice(name2.indexOf("/") + 1);
+  return own2 === "hive" || own2 === "talk" || own2.startsWith("t/") || own2.startsWith("to/");
+}
 var HiveFeeds = class {
   constructor(invited = () => false, result = () => {
   }) {
@@ -136184,6 +136813,10 @@ var HiveFeeds = class {
       if (frame[0] === "open") {
         if (link3.readers.size >= 64 || link3.readers.has(ch)) throw new Error("invalid-channel");
         const [, , name2, from2] = frame;
+        if (link3.hiveOnly && !allowedHiveOnlyFeed(name2)) {
+          link3.denied.push(["data", ch, null]);
+          continue;
+        }
         const feed = this.feeds.get(name2);
         const resume = feed && feed.epoch === from2.epoch && (!from2.mark || from2.mark === this.boot) && (from2.after ?? 0) <= feed.head;
         link3.readers.set(ch, { name: name2, sent: resume ? from2.after ?? 0 : -1, first: true, waiting: false });
@@ -136195,9 +136828,16 @@ var HiveFeeds = class {
     }
     link3.wake?.();
   }
-  watch(node2, signal) {
+  watch(node2, signal, options = {}) {
     if (this.links.has(node2) || this.links.size >= 8 || node2 === this.id) throw new Error("already-linked");
-    const link3 = { node: node2, signal, readers: /* @__PURE__ */ new Map(), peers: new HiveNeighbours(this.id, this.invited, this.result) };
+    const link3 = {
+      node: node2,
+      hiveOnly: options.hiveOnly === true,
+      denied: [],
+      signal,
+      readers: /* @__PURE__ */ new Map(),
+      peers: new HiveNeighbours(this.id, this.invited, this.result)
+    };
     this.links.set(node2, link3);
     const close = () => {
       if (this.links.get(node2) === link3) this.links.delete(node2);
@@ -136211,7 +136851,7 @@ var HiveFeeds = class {
       yield { v: 1, node: this.id };
       yield { frames: [["node", this.id, ++this.sequence, [link3.node], this.boot]] };
       while (!link3.signal.aborted) {
-        const frames = link3.peers.drain();
+        const frames = [...link3.denied.splice(0), ...link3.peers.drain()];
         for (const [ch, reader] of link3.readers) {
           const feed = this.feeds.get(reader.name);
           if (!feed) {
@@ -136835,7 +137475,14 @@ var hiveRequest = external_exports.discriminatedUnion("op", [
   external_exports.object({ op: external_exports.literal("permission"), key: hiveSessionKey, requestId: hiveKey, decision: onceDecision }).strict()
 ]);
 var hiveEnvelope = external_exports.object({ args: external_exports.object({ request: hiveRequest }).strict() }).strict();
-var hiveSubscription = external_exports.object({ args: external_exports.object({ request: external_exports.object({ node: nodeName }).strict() }).strict() }).strict();
+var hiveSubscription = external_exports.object({
+  args: external_exports.object({
+    request: external_exports.object({
+      node: nodeName,
+      hiveOnly: external_exports.boolean().optional()
+    }).strict()
+  }).strict()
+}).strict();
 function rejectedRequest(payload, issue2, logger2) {
   const request2 = record5(record5(record5(payload).args).request);
   const schema = hiveRequest.options.find((option) => option.shape.op.value === request2.op);
@@ -137125,8 +137772,8 @@ var HiveHost = class {
     this.feeds.append(this.feeds.id + "/hive", { here: { id: this.feeds.id, name: "Remote", agents: this.agents(), sessions } }, "here");
   }
   watch(payload, signal) {
-    const { node: node2 } = hiveSubscription.parse(payload).args.request;
-    const stream = this.feeds.watch(node2, signal);
+    const { node: node2, hiveOnly } = hiveSubscription.parse(payload).args.request;
+    const stream = this.feeds.watch(node2, signal, { hiveOnly: hiveOnly === true });
     this.publish();
     return stream;
   }
@@ -137817,19 +138464,33 @@ var HostPluginRuntime = class {
     const sessionTransfer = transferServices && new SessionTransferHost(transferServices, () => this.sessionListCache?.invalidate());
     this.connections = new ConnectionController(this.identities, (context, send) => {
       let hive;
-      const codex = this.codex.createPeer(context, async (event2, data2) => {
-        if (!hive?.consume(data2)) await send(createEvent(event2, data2));
-      });
-      const cursor3 = this.acp.createPeer(context, async (event2, data2) => {
-        if ("streamId" in data2 && hive?.consumeAcp(data2)) return;
-        await send(createEvent(event2, data2));
-      });
+      const codex = this.codex.createPeer(context, attachEncodedPublish(
+        async (event2, data2) => {
+          if (!hive?.consume(data2)) await send(createEvent(event2, data2));
+        },
+        async (_event, data2, preEncoded) => {
+          if (!hive?.consume(data2)) await send(preEncoded.message, preEncoded.bytes);
+        }
+      ));
+      const cursor3 = this.acp.createPeer(context, attachEncodedPublish(
+        async (event2, data2) => {
+          if ("streamId" in data2 && hive?.consumeAcp(data2)) return;
+          await send(createEvent(event2, data2));
+        },
+        async (_event, data2, preEncoded) => {
+          if ("streamId" in data2 && hive?.consumeAcp(data2)) return;
+          await send(preEncoded.message, preEncoded.bytes);
+        }
+      ));
       const peerGateway = this.localGateway?.createPeer?.() ?? this.localGateway;
       const uploadDispatcher = this.pluginRoutes?.(peerGateway?.peer);
       const uploadBridge = uploadDispatcher === void 0 ? void 0 : new PluginRouteBridge(uploadDispatcher, this.logger);
       const harnessRemote = peerGateway?.supportsCarrier === true ? new HarnessRemoteBridge(
         peerGateway,
-        (event2, data2) => send(createEvent(event2, data2)),
+        attachEncodedPublish(
+          (event2, data2) => send(createEvent(event2, data2)),
+          (_event, _data, preEncoded) => send(preEncoded.message, preEncoded.bytes)
+        ),
         this.logger,
         this.harnessVersion,
         new TerminalPolicy(() => this.terminalEnabled, context.peerDeviceId, this.terminalOwners),
@@ -138396,7 +139057,7 @@ var HostPluginRuntime = class {
       capabilities.push("agent.acp.v1", "agent.acp.transfer.v1", "agent.acp.workspace-files.v1", "agent.acp.history.page.v1", ACP_SESSION_TOOLS_CAPABILITY);
       if (this.acp.enabledBackends().includes("opencode")) capabilities.push("agent.acp.opencode.archive.v1");
       if (this.terminalEnabled) capabilities.push("agent.acp.terminal.v1");
-      if (this.acp.enabledBackends().includes("antigravity")) capabilities.push("agent.acp.antigravity.models.v1", "agent.acp.antigravity.model-load.v1");
+      if (this.acp.enabledBackends().includes("antigravity")) capabilities.push("agent.acp.antigravity.models.v1", "agent.acp.antigravity.model-load.v1", ACP_FORK_MESSAGE_CAPABILITY);
       for (const backend of this.acp.enabledBackends()) {
         capabilities.push(`agent.acp.${backend}.v1`);
       }

@@ -85,3 +85,15 @@ curl -X POST https://dsh.allclb.com/api/v1/auth/password \
 - B 的 client 连不到 A 的 host（`HOST_OFFLINE`），同账号可连；
 - 管理员建删账号、改密码、自改密码、错误密码登录失败；
 - accounts 已存在时换环境变量密码不丢数据（另见 `refresh-recovery.test.ts` 与 `server.test.ts` 的对应用例）。
+
+## 设备扫码配对（上游 #1091，`dsh-pairing-v1`）与账号隔离
+
+上游配对按单账号设计，本 fork 按账号隔离重接，规则如下：
+
+- 双端都是新设备：创建 device-only 内部所有者 `dsh-device:<uuid>`（`accountKind=device_only`），不进 `accounts` 表、不能密码登录、不出现在管理员账号列表或任何标准账号的设备列表里；管理员也不能创建同名前缀的密码账号冒充它。
+- 一端已登记：另一端新设备归入该端所有者（标准账号邮箱或 device-only 所有者），新设备 `pairingRestricted=true`，只与本次配对的对端建立 membership，看不到同账号的其他主机。
+- 双端已登记且所有者不同（含两个标准账号、标准账号与 device-only）：终态失败 `PAIRING_ACCOUNT_CONFLICT`，不合并账号、不转移设备。
+- membership 校验（设备列表、单设备查询、网关 `connect.request`）先按账号隔离：跨账号目标一律按不存在处理（REST 404、网关 `HOST_OFFLINE`），同账号但无 membership 才回 `MEMBERSHIP_REQUIRED`。配对受限 / device-only 设备不能用 `register-owned-role` 扩权，也不能被通用注册重新登记。
+- 每账号 256 台设备上限对配对同样生效（按所有者计，不按全站计）。
+- 上游 v1 state（含 `ownerAccount`、`memberships` 的配对行）迁移到 v2 时，`ownerAccount` 归一为 `account`，membership 原样保留，token 归属跟随设备所有者。
+- 关闭配对：`DSH_SERVER_DEVICE_PAIRING_ENABLED=0`（默认开启）。

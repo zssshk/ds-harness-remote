@@ -1,4 +1,4 @@
-import { ACP_SESSION_TOOLS_CAPABILITY, MEMBER_RELAY_UPLOAD_CAPABILITY, REMOTE_SESSION_LIST_ARCHIVE_FILTER_CAPABILITY } from '@ds-harness-remote/protocol'
+import { ACP_FORK_MESSAGE_CAPABILITY, ACP_SESSION_TOOLS_CAPABILITY, MEMBER_RELAY_UPLOAD_CAPABILITY, REMOTE_SESSION_LIST_ARCHIVE_FILTER_CAPABILITY } from '@ds-harness-remote/protocol'
 import { DshWebLanPeer } from './dsh-web-lan.js'
 import { DshWebPeer, type DshWebRuntime } from './dsh-web-host.js'
 import { HostAttentionTracker } from './attention-tracker.js'
@@ -51,6 +51,7 @@ import { guardWorktreeRoute } from './worktree-route-guard.js'
 import type { LocalTypertGateway } from './typert-gateway-contract.js'
 import { loadNodeRtcFactory } from './werift-rtc.js'
 import { acpBackendLabel } from './acp/virtual-catalog.js'
+import { attachEncodedPublish } from './encoded-message.js'
 import type { AuthenticatedPeerChannel } from './types.js'
 import { CodexRemoteDomain } from './codex/domain.js'
 import { AcpGateway, StdioAcpAdapter } from './acp.js'
@@ -244,20 +245,34 @@ export class HostPluginRuntime {
     const sessionTransfer = transferServices && new SessionTransferHost(transferServices, () => this.sessionListCache?.invalidate())
     this.connections = new ConnectionController(this.identities, (context, send) => {
       let hive: HiveHost | undefined
-      const codex = this.codex.createPeer(context, async (event, data) => {
-        if (!hive?.consume(data)) await send(createEvent(event, data))
-      })
-      const cursor = this.acp.createPeer(context, async (event, data) => {
-        if ('streamId' in data && hive?.consumeAcp(data)) return
-        await send(createEvent(event, data))
-      })
+      const codex = this.codex.createPeer(context, attachEncodedPublish(
+        async (event, data) => {
+          if (!hive?.consume(data)) await send(createEvent(event, data))
+        },
+        async (_event, data, preEncoded) => {
+          if (!hive?.consume(data)) await send(preEncoded.message, preEncoded.bytes)
+        },
+      ))
+      const cursor = this.acp.createPeer(context, attachEncodedPublish(
+        async (event, data) => {
+          if ('streamId' in data && hive?.consumeAcp(data)) return
+          await send(createEvent(event, data))
+        },
+        async (_event, data, preEncoded) => {
+          if ('streamId' in data && hive?.consumeAcp(data)) return
+          await send(preEncoded.message, preEncoded.bytes)
+        },
+      ))
       const peerGateway = this.localGateway?.createPeer?.() ?? this.localGateway
       const uploadDispatcher = this.pluginRoutes?.(peerGateway?.peer)
       const uploadBridge = uploadDispatcher === undefined ? undefined : new PluginRouteBridge(uploadDispatcher, this.logger)
       const harnessRemote = peerGateway?.supportsCarrier === true
         ? new HarnessRemoteBridge(
             peerGateway,
-            (event, data) => send(createEvent(event, data)),
+            attachEncodedPublish(
+              (event, data) => send(createEvent(event, data)),
+              (_event, _data, preEncoded) => send(preEncoded.message, preEncoded.bytes),
+            ),
             this.logger,
             this.harnessVersion,
             new TerminalPolicy(() => this.terminalEnabled, context.peerDeviceId, this.terminalOwners),
@@ -843,7 +858,7 @@ export class HostPluginRuntime {
       capabilities.push('agent.acp.v1', 'agent.acp.transfer.v1', 'agent.acp.workspace-files.v1', 'agent.acp.history.page.v1', ACP_SESSION_TOOLS_CAPABILITY)
       if (this.acp.enabledBackends().includes('opencode')) capabilities.push('agent.acp.opencode.archive.v1')
       if (this.terminalEnabled) capabilities.push('agent.acp.terminal.v1')
-      if (this.acp.enabledBackends().includes('antigravity')) capabilities.push('agent.acp.antigravity.models.v1', 'agent.acp.antigravity.model-load.v1')
+      if (this.acp.enabledBackends().includes('antigravity')) capabilities.push('agent.acp.antigravity.models.v1', 'agent.acp.antigravity.model-load.v1', ACP_FORK_MESSAGE_CAPABILITY)
       for (const backend of this.acp.enabledBackends()) {
         capabilities.push(`agent.acp.${backend}.v1`)
       }
