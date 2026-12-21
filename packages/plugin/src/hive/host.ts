@@ -3,16 +3,19 @@ import { z } from 'zod'
 import type { AgentAcpFrameData, AgentAcpStreamClosedData, CodexAppFrameData, CodexAppStreamClosedData } from '@ds-harness-remote/protocol'
 import type { AcpPeerBridge } from '../acp/peer-bridge.js'
 import { acpBackendLabel } from '../acp/virtual-catalog.js'
-import { extractText } from '../acp/virtual-contract.js'
+import { extractText, piPromptOutcome } from '../acp/virtual-contract.js'
 import type { CodexPeerBridge } from '../codex/peer-bridge.js'
 import type { SafeLogger } from '../logging.js'
 import { array, record, string, type JsonRecord } from '../virtual-harness-core.js'
+import { codexThreadPages } from '../codex/thread-pages.js'
 import { CODEX_HISTORY_PAGE_MAX_MESSAGES } from '../codex/virtual-values.js'
 import { goAcpHistory, goCodexHistory } from './history.js'
 import { HiveFeeds, hiveId, nodeName } from './feed.js'
-import { createDsh, DshSession, type DshCarrier } from './dsh.js'
+import { createDsh, dshWorkspaces, DshSession, type DshCarrier } from './dsh.js'
 import { acceptsMode, acpModeCatalog, bypass, goOptions, isOrdinaryToolPermission, codexOptions, confirmedCodexMode, directMode, type DirectMode, type ModeOption } from './modes.js'
 import { Room, agentId, maxRoomMembers, roomRequests, type Guest } from './room.js'
+import { GuestRooms, guestWorkspace, type VisitingSeat } from './guest.js'
+import type { HiveChange } from './settings.js'
 
 const maxDirectSessions = 8
 const hiveKey = z.string().min(1).max(256)
@@ -28,7 +31,9 @@ const onceDecision = z.discriminatedUnion('kind', [
 ])
 const hiveRequest = z.discriminatedUnion('op', [
   ...roomRequests,
-  z.object({ op: z.literal('list'), only: z.array(hiveKey).max(64).optional(), lang, refresh: z.boolean().optional() }).strict(),
+  // Go sends discovery hints. Remote only lists ready backends and never scans PATH or WSL.
+  z.object({ op: z.literal('list'), only: z.array(hiveKey).max(64).optional(), lang, refresh: z.boolean().optional(),
+    mode: z.enum(['fast', 'full']).optional(), wsl: z.boolean().optional() }).strict(),
   z.object({ op: z.literal('sessions'), backend: agentId, lang, cwd: hiveFolder.optional() }).strict(),
   z.object({ op: z.literal('preview'), backend: agentId, sessionId: hiveKey, cwd: hiveFolder.optional(),
     limit: z.number().int().positive().optional() }).strict(),
@@ -129,6 +134,7 @@ class Session {
   modeChange: 'idle' | 'pending' | 'unconfirmed' = 'idle'
   native?: DshSession
   room?: Room
+  visitor?: VisitingSeat
   seat?: string
   turn = 0
   seq = 0
@@ -144,8 +150,27 @@ class Session {
     this.feed = feeds.id + '/s/' + this.instanceId
   }
 
+  get canBypass() {
+    // An adapter without a native picker has a local 'default' to return to.
+    // Otherwise bypass must always have a confirmed mode to restore mid-turn.
+    return this.agent.id === 'dsh' || (!!this.agent.acp && (!this.options.length || this.nativeMode !== undefined))
+  }
+
+  private get modeOptions() {
+    return this.canBypass ? goOptions(this.options) : this.options
+  }
+
+  get settingsModes() {
+    if (this.modeChange === 'pending') return []
+    return this.modeOptions.filter(({ id }) => {
+      if (id === bypass) return this.modeChange === 'idle'
+      if (this.syntheticBypass && id === (this.nativeMode ?? 'default')) return true
+      return !this.busy && !this.approvals.size
+    })
+  }
+
   view() {
-    const options = this.agent.acp || this.agent.id === 'dsh' ? goOptions(this.options) : this.options
+    const options = this.modeOptions
     return { key: this.key, sessionId: this.sessionId, backendId: this.agent.id, cwd: this.cwd, feed: this.feed,
       instanceId: this.instanceId, status: this.busy ? 'running' : 'idle',
       activeTurn: this.busy ? { turnToken: this.turn } : null,
@@ -160,6 +185,7 @@ class Session {
 
   finish(kind: string) {
     this.room?.ended(this, kind === 'completed')
+    this.visitor?.ended(kind === 'completed')
     this.answer = ''
     this.busy = false
     this.turnId = this.attempt = undefined
@@ -196,7 +222,8 @@ class Session {
       this.delta(String(this.turn), delta)
     } else if (kind === 'prompt_completed' || kind === 'prompt_failed') {
       if (this.answer) this.message(String(this.turn), this.answer)
-      this.finish(kind === 'prompt_failed' ? 'failed' : update.stopReason === 'cancelled' ? 'cancelled' : 'completed')
+      const outcome = piPromptOutcome(kind, update)
+      this.finish(outcome.kind === 'completed' ? 'completed' : outcome.kind === 'aborted' ? 'cancelled' : 'failed')
     }
   }
 
@@ -225,6 +252,7 @@ class Session {
 
   message(attemptId: string, text: string) {
     this.room?.answer(this, text)
+    if (this.visitor?.pending) this.visitor.answer = text.slice(0, 32768)
     this.emit('assistant.message', { canonical: true, attemptId, anchor: attemptId, blocks: [{ type: 'text', text }] })
   }
 
@@ -262,10 +290,8 @@ class Session {
 
 // All seats use this authenticated connection's own Gateway or backend peers.
 export class HiveHost {
-  private readonly feeds = new HiveFeeds(
-    (room, host) => this.rooms.get(room)?.invited(host) === true,
-    (room, host, body) => this.rooms.get(room)?.receive(host, body),
-  )
+  private readonly feeds: HiveFeeds
+  private readonly guests: GuestRooms
   private readonly deletedRooms = new Set<string>()
   private readonly changingRooms = new Set<string>()
   private readonly rooms = new Map<string, Room>()
@@ -280,7 +306,77 @@ export class HiveHost {
     private readonly acp?: AcpPeer,
     private readonly backends: () => string[] = () => [],
     private readonly dsh?: DshCarrier,
-  ) {}
+    private readonly codexRoots: () => Promise<string[]> = async () => [],
+  ) {
+    this.feeds = new HiveFeeds(
+      (room, host) => this.rooms.get(room)?.invited(host) ?? this.guests.follows(room, host),
+      (room, host, body) => {
+        const local = this.rooms.get(room)
+        if (local) local.receive(host, body)
+        else this.guests.receive(room, host, body)
+      },
+      (room, host, joined, deleted) => {
+        if (!this.rooms.has(room)) this.guests.index(room, host, joined, deleted)
+      },
+      host => this.guests.disconnected(host),
+    )
+    this.guests = new GuestRooms(this.feeds, (seat, text) => this.visit(seat, text))
+  }
+
+  private async guestRoots(agent: Agent) {
+    if (agent.id === 'codex') return this.codexRoots()
+    const rows = agent.acp
+      ? array(await this.acp!.call({ method: 'dsh/workspaceList', params: { backend: agent.acp } })).map(record)
+      : await dshWorkspaces(this.dsh!, this.lifetime.signal)
+    return rows.flatMap(row => string(row.path) ?? [])
+  }
+
+  private async visit(seat: VisitingSeat, text: string) {
+    let session = Array.from(this.sessions.values()).find(s => s.visitor === seat)
+    if (!session) {
+      if (this.occupied() >= maxRoomMembers) throw new RoomLimit()
+      const pending = seat.pending
+      const agent = this.agent(seat.agent)
+      const cwd = guestWorkspace(await this.guestRoots(agent), seat.cwd)
+      if (pending !== seat.pending || this.closed) return
+      const created = await this.open(agent, { kind: 'create', cwd }, undefined, true)
+      if (pending !== seat.pending || this.closed || !this.streams.has(created.streamId) || created.cwd !== cwd ||
+        created.mode === 'full-access' || created.syntheticBypass || this.occupied() >= maxRoomMembers) {
+        await this.releaseMember(created)
+        throw new Error('seat-unavailable')
+      }
+      created.visitor = seat
+      created.seat = seat.id
+      seat.release = () => { void this.releaseMember(created) }
+      this.sessions.set(created.key, created)
+      session = created
+    }
+    if (session.mode === 'full-access' || session.syntheticBypass) throw new ModeUnavailable()
+    const result = await this.dispatch({ op: 'submit', key: session.key, input: { text, clientMessageId: randomUUID() } }, seat)
+    if (!record(result).accepted) throw new Error('not-accepted')
+  }
+
+  private occupied() {
+    return Array.from(this.sessions.values()).filter(s => s.room || s.visitor).length
+  }
+
+  settingsRooms() {
+    return Array.from(this.rooms.values(), room => room.settingsView())
+  }
+
+  applySettingsChange(target: HiveChange): Promise<unknown> | undefined {
+    const room = this.rooms.get(target.room)
+    if (!room?.matches(target)) return
+    if (target.kind === 'mode') {
+      const member = room.settingsView().members.find(item => item.seat === target.seat)
+      const option = member?.options.find(item => item.id === target.mode)
+      if (!option || (member?.mode ?? null) !== target.previous) return
+      return this.dispatch({ op: 'room-seat-mode', room: target.room, seat: target.seat, mode: option.id })
+    }
+    return this.dispatch(target.kind === 'room'
+      ? { op: 'room-delete', room: target.room }
+      : { op: 'room-seat-remove', room: target.room, seat: target.seat })
+  }
 
   private agents(): Agent[] {
     const agents: Agent[] = this.available() ? [{ id: 'codex', label: 'Codex' }] : []
@@ -335,6 +431,11 @@ export class HiveHost {
       const busy = session.busy
       const mode = session.mode
       session.acpFrame(data.frame.method, record(data.frame.params))
+      if (session.syntheticBypass && !session.canBypass) {
+        this.changeBypass(session, false)
+        return true
+      }
+      if (mode !== session.mode && session.modeChange === 'idle') session.room?.recordMode(session)
       if (session.syntheticBypass && session.eligible.size) void this.settleTools(session)
       if (mode !== session.mode || busy !== session.busy || pending !== session.approvals.size) this.publish()
     } else this.forget(session)
@@ -343,10 +444,11 @@ export class HiveHost {
 
   private publish() {
     const sessions = Array.from(this.sessions.values(), s => ({
-      key: s.key, cwd: s.cwd, mode: s.mode, syntheticBypass: s.syntheticBypass, busy: s.busy, room: s.room?.id, seat: s.seat, agent: s.agent.id, label: s.agent.label,
+      key: s.key, cwd: s.cwd, mode: s.mode, syntheticBypass: s.syntheticBypass, busy: s.busy, room: s.room?.id ?? s.visitor?.room, seat: s.seat, agent: s.agent.id, label: s.agent.label,
       waiting: s.approvals.size > 0, asks: Array.from(s.approvals.values()),
     }))
-    this.feeds.append(this.feeds.id + '/hive', { here: { id: this.feeds.id, name: 'Remote', agents: this.agents(), sessions } }, 'here')
+    const here = { id: this.feeds.id, name: 'Remote', agents: this.agents() }
+    this.feeds.append(this.feeds.id + '/hive', { here: { ...here, sessions } }, 'here', { here: { ...here, sessions: [] } })
   }
 
   watch(payload: unknown, signal: AbortSignal) {
@@ -371,6 +473,11 @@ export class HiveHost {
 
   private forget(session: Session) {
     session.room?.disconnected(session)
+    if (session.visitor) {
+      session.visitor.ended(false)
+      session.visitor.release = undefined
+      session.visitor = undefined
+    }
     session.syntheticBypass = false
     session.bypassGeneration++
     if (this.sessions.get(session.key) === session) this.sessions.delete(session.key)
@@ -446,7 +553,8 @@ export class HiveHost {
   private async setMode(session: Session, mode: DirectMode) {
     if (this.closed || this.streams.get(session.streamId) !== session) throw new Error('closed')
     if (!acceptsMode(session.agent, mode)) throw new ModeUnavailable()
-    if ((session.agent.acp || session.native) && mode === bypass) {
+    if (mode === bypass) {
+      if (!session.canBypass) throw new ModeUnavailable()
       if (session.modeChange !== 'idle') throw new Error('busy')
       this.changeBypass(session, true)
       await this.settleTools(session)
@@ -527,7 +635,6 @@ export class HiveHost {
     mode?: DirectMode, forRoom = false) {
     if (mode && !acceptsMode(agent, mode)) throw new ModeUnavailable()
     if (this.closed || this.opening) throw new Error('busy')
-    if (!forRoom && Array.from(this.sessions.values()).filter(s => !s.room).length >= maxDirectSessions) throw new Error('busy')
     this.opening = true
     try {
       let result: unknown
@@ -537,10 +644,13 @@ export class HiveHost {
         for (const s of this.sessions.values()) if (s.agent.id === agent.id && s.sessionId === target.sessionId) {
           if (forRoom) throw new Error('already-live')
           if (target.cwd && target.cwd !== '~' && target.cwd !== s.cwd) throw new Error('workspace-mismatch')
-          if (s.room && mode) throw new ModeUnavailable()
+          if (s.visitor || (s.room && mode)) throw new ModeUnavailable()
           if (mode && (s.mode !== mode || s.modeChange !== 'idle')) await this.setMode(s, mode)
           return s
         }
+      }
+      if (!forRoom && Array.from(this.sessions.values()).filter(s => !s.room && !s.visitor).length >= maxDirectSessions) throw new Error('busy')
+      if (target.kind === 'resume') {
         const { sessionId } = target
         if (agent.acp) {
           const page = await this.acpHistory(agent.acp, sessionId, target.cwd)
@@ -670,7 +780,7 @@ export class HiveHost {
     }
   }
 
-  private async dispatch(req: z.infer<typeof hiveRequest>): Promise<unknown> {
+  private async dispatch(req: z.infer<typeof hiveRequest>, visitor?: VisitingSeat): Promise<unknown> {
     if (this.closed) throw new Error('closed')
     if (req.op === 'list') return {
       backends: this.agents().filter(a => !req.only || req.only.includes(a.id)).map(a => ({ id: a.id, label: a.label, kind: a.id.startsWith('acp:') ? 'acp' : 'native',
@@ -693,13 +803,21 @@ export class HiveHost {
       const agent = this.agent(req.backend)
       if (agent.acp) return { sessions: await this.acpSessions(agent.acp, req.cwd) }
       if (agent.id !== 'codex') return { sessions: [] }
-      const result = record(await this.peer.call({ method: 'thread/list', params: {
-        limit: 100, archived: false, ...(req.cwd && req.cwd !== '~' ? { cwd: req.cwd } : {}),
-      } }))
-      return { sessions: array(result.data).map(value => {
-        const thread = record(value)
-        return { id: thread.id, cwd: thread.cwd, title: thread.name ?? thread.preview, updatedAt: goCodexUpdatedAt(thread.updatedAt) }
-      }) }
+      const filter = req.cwd && req.cwd !== '~' ? { cwd: req.cwd } : {}
+      const threads = new Map<string, JsonRecord>()
+      for await (const page of codexThreadPages(params =>
+        this.peer.call({ method: 'thread/list', params: { ...params, ...filter } }))) {
+        if (this.closed) throw new Error('closed')
+        for (const thread of page) {
+          const id = string(thread.id)
+          if (id && !threads.has(id)) threads.set(id, thread)
+          if (threads.size === 100) break
+        }
+        if (threads.size === 100) break
+      }
+      return { sessions: Array.from(threads, ([id, thread]) => ({
+        id, cwd: thread.cwd, title: thread.name ?? thread.preview, updatedAt: goCodexUpdatedAt(thread.updatedAt),
+      })) }
     }
     if (req.op === 'open') {
       return (await this.open(this.agent(req.backend), req.target, req.mode)).view()
@@ -719,7 +837,7 @@ export class HiveHost {
         const remote = this.feeds.remoteAgent(host, id!)
         return { host, agent: { id: remote.id, label: remote.label ?? remote.id }, cwd: req.folders?.[host] }
       })
-      const occupied = Array.from(this.sessions.values()).filter(s => s.room).length
+      const occupied = this.occupied()
       if (occupied + agents.filter(a => !('host' in a)).length > maxRoomMembers) throw new RoomLimit()
       const members: (Session | Guest)[] = []
       try {
@@ -758,6 +876,8 @@ export class HiveHost {
         await this.deleteRoom(room)
         throw error
       }
+      // Settings can delete the published room while the opening sends settle.
+      if (this.rooms.get(room.id) !== room) throw new Error('unknown-room')
       return { room: room.id }
     }
     if ('room' in req) {
@@ -791,6 +911,8 @@ export class HiveHost {
     const session = this.sessions.get(req.key)
     if (!session && req.op === 'attach') throw new NotLive()
     if (!session) throw new Error('not-live')
+    if (session.visitor && (req.op === 'mode' || req.op === 'close' ||
+      (req.op === 'submit' && visitor !== session.visitor))) throw new Error('seat-unavailable')
     if (session.room && this.changingRooms.has(session.room.id) && req.op !== 'cancel') throw new Error('busy')
     const threadId = session.sessionId
     const backend = this.agent(session.agent.id).acp
@@ -901,7 +1023,7 @@ export class HiveHost {
         const remote = this.feeds.remoteAgent(host, id!)
         next = { host, agent: { id: remote.id, label: remote.label ?? remote.id }, cwd }
       } else {
-        if (!local && Array.from(this.sessions.values()).filter(s => s.room).length >= maxRoomMembers) throw new RoomLimit()
+        if (!local && this.occupied() >= maxRoomMembers) throw new RoomLimit()
         const agent = this.agent(id!)
         const prefix = agent.id + '/'
         if (req.session && !req.session.startsWith(prefix)) throw new Error('session-mismatch')
@@ -942,6 +1064,7 @@ export class HiveHost {
 
   close() {
     this.closed = true
+    this.guests.close()
     this.lifetime.abort()
     for (const session of this.sessions.values()) session.syntheticBypass = false
     this.deletedRooms.clear()

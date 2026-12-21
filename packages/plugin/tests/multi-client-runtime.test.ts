@@ -181,7 +181,7 @@ describe('HostPluginRuntime multi-Client routing', () => {
                       'codex.appserver.v1',
                       'codex.appserver.transfer.v1',
                       'codex.project.manage.v1',
-                      'remote.history.compact.v1',
+                      'remote.history.compact.v1', 'remote.history.filter-tools.v1',
                       'remote.compaction.async.v1',
                       'workspace.upload.binary.v1',
                       'workspace.upload.lan.v1',
@@ -189,7 +189,7 @@ describe('HostPluginRuntime multi-Client routing', () => {
                       'workspace.git.turn.v1',
                       'attention.inbox.v1',
                     ]
-                  : ['workspace.upload.v1', 'remote.history.compact.v1', 'remote.compaction.async.v1', 'workspace.upload.binary.v1', 'workspace.upload.lan.v1', 'workspace.git.read.v1', 'workspace.git.turn.v1', 'attention.inbox.v1'],
+                  : ['workspace.upload.v1', 'remote.history.compact.v1', 'remote.history.filter-tools.v1', 'remote.compaction.async.v1', 'workspace.upload.binary.v1', 'workspace.upload.lan.v1', 'workspace.git.read.v1', 'workspace.git.turn.v1', 'attention.inbox.v1'],
               )
               expect(result.workspaceTypes).toEqual(
                 scenario === 'ready'
@@ -1657,6 +1657,7 @@ function config(): ResolvedConfig {
     modelShare: { enabled: true },
     terminal: { enabled: false },
     httpServerAllowlist: [],
+    remoteRpcAllowlist: [],
     sidebar: { entry: 'standard' },
     loopback: { ports: [] },
     enabled: true,

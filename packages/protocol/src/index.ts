@@ -682,10 +682,27 @@ export const workspaceDownloadDescriptorSchema = z.object({
   office: workspaceOfficeMetadataSchema.strict().optional(),
 }).strict()
 
+// Filtered pages may have no remaining events. A boundary must still move
+// strictly backwards and cannot skip over the first retained event.
+export function compactPageBoundary(value: unknown, beforeSeq?: number, events?: readonly { event: { seq: number } }[]): { compactOldestSeq?: number } {
+  if (value === undefined) return {}
+  const seq = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).parse(value)
+  if ((beforeSeq !== undefined && seq >= beforeSeq) || events?.some(row => row.event.seq >= 0 && row.event.seq < seq)) {
+    throw new Error('Invalid compact history boundary')
+  }
+  return { compactOldestSeq: seq }
+}
+
+export const historyConfigureSchema = z.union([
+  z.object({ compact: z.boolean() }).strict(),
+  z.object({ compact: z.literal(true), filterTools: z.literal(true) }).strict(),
+])
+
 export const harnessCapabilityValues = [
   'session.transfer.export.v1',
   'session.transfer.import.v1',
   'remote.history.compact.v1',
+  'remote.history.filter-tools.v1',
   'remote.compaction.async.v1',
   'remote.session.events.v1',
   'remote.session.list.archive-filter.v1',
@@ -1192,9 +1209,9 @@ const deviceIdSchema = z.string().refine(value => (
   /^[0-9A-HJKMNP-TV-Z]{26}$/iu.test(value)
   || /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(value)
 ), 'Device ID must be a ULID or UUID.')
-const deviceNameSchema = boundedUtf8Schema(1, MAX_DEVICE_NAME_LENGTH)
+export const deviceNameSchema = boundedUtf8Schema(1, MAX_DEVICE_NAME_LENGTH)
   .refine(value => value.trim().length > 0, 'Device name must contain visible text.')
-const devicePlatformSchema = z.string().min(1).max(MAX_DEVICE_PLATFORM_LENGTH)
+export const devicePlatformSchema = z.string().min(1).max(MAX_DEVICE_PLATFORM_LENGTH)
   .regex(/^[a-z0-9][a-z0-9._-]*$/u)
 const identityKeySchema = z.string().regex(/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/u)
 const canonicalBase64UrlSchema = z.string().min(1).regex(/^[A-Za-z0-9_-]+$/u).refine(value => {

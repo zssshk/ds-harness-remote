@@ -53,7 +53,7 @@ import type { CustomPrompt } from '../services/storage'
 import { BUILT_IN_PROMPTS } from '../services/storage'
 import type { ChatSection } from '../state/message-helpers'
 import { isKnownBotSessionId, useBotTeamStore } from '../state/bot-store'
-import { chatImageConnectionGeneration, requireConnectionRpc, requireSessionTools, sessionChatImageLoader, useAppStore } from '../state/store'
+import { chatImageConnectionGeneration, requireConnectionRpc, requireSessionTools, selectCommandRunning, sessionChatImageLoader, useAppStore } from '../state/store'
 import { type UiArtifact } from '../state/ui-artifacts'
 import type {
   ApprovalActivity,
@@ -112,7 +112,7 @@ import {
 } from './chat/chat-search'
 import { createModalActionQueue } from './chat/modal-action-queue'
 import { BACKEND_CHAT_TEXT_KEYS, ChatComposer } from './chat/composer'
-import { applyQuickPromptDraft, composerEditable, submitIntent } from './chat/composer-gate'
+import { applyQuickPromptDraft, composerEditable, remainingDraftQuotes, submitIntent } from './chat/composer-gate'
 import { ExpandedComposer } from './chat/expanded-composer'
 import { ChatHeaderMenuPopover, type HeaderPopoverView } from './chat/header-menu-popover'
 import {
@@ -840,6 +840,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
   const storeError = useAppStore(state => state.error)
   const clearError = useAppStore(state => state.clearError)
   const busy = useAppStore(state => state.busyAction)
+  const commandRunning = useAppStore(selectCommandRunning)
   const codexReadySessionId = useAppStore(state => state.codexReadySessionId)
   const acpReadOnly = useAppStore(state => state.acpReadOnlySessionId !== undefined
     && state.acpReadOnlySessionId === state.selectedSession?.sessionId)
@@ -858,7 +859,6 @@ const ChatConversationPane = memo(function ChatConversationPane({
   const permissionSelecting = useAppStore(state => state.permissionSelecting)
   const sendMessage = useAppStore(state => state.sendMessage)
   const stopSession = useAppStore(state => state.stopSession)
-  const cancelCompaction = useAppStore(state => state.cancelCompaction)
   const reconnect = useAppStore(state => state.reconnect)
   const openSession = useAppStore(state => state.openSession)
   const respondApproval = useAppStore(state => state.respondApproval)
@@ -1026,7 +1026,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
   const [uploadingFiles, setUploadingFiles] = useState(false)
   const [uploadProgress, setUploadProgress] = useState<UploadProgress>()
   const uploadingRef = useRef(false)
-  const submittingRef = useRef(false)
+  const submittingRef = useRef<symbol | undefined>(undefined)
   const uploadControllerRef = useRef<AbortController | undefined>(undefined)
   const sessionGenerationRef = useRef(0)
   useLayoutEffect(() => {
@@ -1166,6 +1166,12 @@ const ChatConversationPane = memo(function ChatConversationPane({
   const composerAnchorRef = useRef<View>(null)
   const [referenceChatOpen, setReferenceChatOpen] = useState(false)
   const [stagedReferences, setStagedReferences] = useState<ReferenceChatCandidate[]>([])
+  // A cleared or replaced draft can be submitted even while /compact polls.
+  // Keep the guard across unrelated renders to reject duplicate taps.
+  useLayoutEffect(() => {
+    submittingRef.current = undefined
+  }, [memoryKey, draft, quotes, images, stagedFiles, stagedReferences, pendingHandoff])
+
   const [modePickerOpen, setModePickerOpen] = useState(false)
   const [headerPopoverView, setHeaderPopoverView] = useState<HeaderPopoverView | null>(null)
   const [searchOpen, setSearchOpen] = useState(false)
@@ -1291,15 +1297,16 @@ const ChatConversationPane = memo(function ChatConversationPane({
     return () => clearTimeout(timer)
   }, [searchOpen, searchQuery])
 
-  const { listRef, displaySections, initialNumToRender, maintainVisibleContentPosition, viewability, awayFromLatest, newContent, jumpToLatest, scrollToSectionKey, onScrollToIndexFailed, beginSendScroll,
+  const { listRef, readingListKey, initialContentOffset, displaySections, initialNumToRender, windowSize, maintainVisibleContentPosition, viewability, awayFromLatest, newContent, jumpToLatest, scrollToSectionKey, onScrollToIndexFailed, beginSendScroll,
     onListLayout, onListContentSizeChange, onListScroll, onListDragEnd, onListMomentumEnd,
-    onScrollBeginDrag, onMomentumScrollBegin } = useChatScroll({
+    onScrollBeginDrag, onMomentumScrollBegin, hasHiddenSections, showOlder } = useChatScroll({
     session, messages, visibleMessages, visibleSections: chunkedSections, memoryScope, memoryKey,
     panelOpen, searchActive, historyLoadingOlder, busy, setTrajectory,
     loadOlder: historyHasMore && connection.phase === 'connected' ? loadOlderHistory : undefined,
     drawerOpenRef, cancelScrollRef, onDrawerClosedRef,
   })
 
+  const showCompleteTurn = historyTurnIncomplete && !hasHiddenSections
   const normalizedSearchQuery = searchActive ? normalizeSearchQuery(debouncedSearchQuery) : ''
   const indexSearch = useMemo(
     () => normalizedSearchQuery ? createChatSearchIndexer(normalizedSearchQuery, parseMarkdownBlocks) : undefined,
@@ -1926,7 +1933,8 @@ const ChatConversationPane = memo(function ChatConversationPane({
       hasContent: text.length > 0 || submittedQuotes.length > 0 || images.length > 0 || stagedFiles.length > 0 || submittedHandoff !== undefined,
     })
     if (intent !== 'submit') return
-    submittingRef.current = true
+    const submission = Symbol()
+    submittingRef.current = submission
     try {
     let promptWithQuotes = text
     if (submittedQuotes.length > 0) {
@@ -2037,7 +2045,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
     setRecentSendKey(memoryKey)
     sendGraceTimer.current = setTimeout(() => setRecentSendKey(undefined), 1_500)
     applyDraft('')
-    setQuotes([])
+    setQuotes(live => remainingDraftQuotes(live, submittedQuotes))
     setImages([])
     setStagedFiles([])
     setStagedReferences([])
@@ -2047,30 +2055,29 @@ const ChatConversationPane = memo(function ChatConversationPane({
     resetSelection()
     const restoreScrollAfterRejectedSend = beginSendScroll()
     const outcome = await sendMessage(promptText, submittedImages, undefined, uploadedFiles)
+    if (sessionGenerationRef.current !== sendSessionGen || useAppStore.getState().selectedSession?.sessionId !== targetSessionId) return
     if (outcome === 'rejected') {
       restoreScrollAfterRejectedSend()
       // Nothing was persisted (command failure): restore the draft without
       // clobbering input typed while the send was in flight.
-      if (sessionGenerationRef.current === sendSessionGen && useAppStore.getState().selectedSession?.sessionId === targetSessionId) {
-        const inFlight = useBrowseMemory.getState().entries[memoryKey]?.draft ?? ''
-        setDraft(inFlight.length === 0 ? submittedDraft : `${submittedDraft}\n${inFlight}`)
-        setQuotes(previous => previous.length === 0 ? submittedQuotes : [...submittedQuotes, ...previous])
-        setImages(previous => previous.length === 0 ? submittedImages : [...submittedImages, ...previous])
-        setStagedReferences(previous => previous.length === 0 ? submittedReferences : [...submittedReferences, ...previous])
-        if (submittedHandoff !== undefined && useBrowseMemory.getState().entries[memoryKey]?.handoff === undefined) {
-          setPendingHandoff(submittedHandoff)
-        }
-        setStagedFiles(current => {
-          const seen = new Set<string>()
-          const restored: StagedFile[] = []
-          for (const f of [...submittedFiles, ...current]) {
-            if (seen.has(f.id)) continue
-            seen.add(f.id)
-            restored.push(f)
-          }
-          return restored
-        })
+      const inFlight = useBrowseMemory.getState().entries[memoryKey]?.draft ?? ''
+      setDraft(inFlight.length === 0 ? submittedDraft : `${submittedDraft}\n${inFlight}`)
+      setQuotes(previous => previous.length === 0 ? submittedQuotes : [...submittedQuotes, ...previous])
+      setImages(previous => previous.length === 0 ? submittedImages : [...submittedImages, ...previous])
+      setStagedReferences(previous => previous.length === 0 ? submittedReferences : [...submittedReferences, ...previous])
+      if (submittedHandoff !== undefined && useBrowseMemory.getState().entries[memoryKey]?.handoff === undefined) {
+        setPendingHandoff(submittedHandoff)
       }
+      setStagedFiles(current => {
+        const seen = new Set<string>()
+        const restored: StagedFile[] = []
+        for (const f of [...submittedFiles, ...current]) {
+          if (seen.has(f.id)) continue
+          seen.add(f.id)
+          restored.push(f)
+        }
+        return restored
+      })
       Alert.alert(strings.messageActions.failed, useAppStore.getState().error ?? strings.messageActions.unavailable)
     } else if (outcome === 'sent') {
       const result = useAppStore.getState().commandResult
@@ -2082,7 +2089,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
     // 'kept': the row stays in the timeline with an inline failed/unconfirmed
     // state and a retry affordance — no Alert and no draft restore.
     } finally {
-      submittingRef.current = false
+      if (submittingRef.current === submission) submittingRef.current = undefined
     }
   }
 
@@ -2183,12 +2190,8 @@ const ChatConversationPane = memo(function ChatConversationPane({
   const connectionRetrying = reconnectingSession || connection.phase === 'connecting' || connection.phase === 'reconnecting'
   const hasComposerContent = draft.trim().length > 0 || quotes.length > 0 || images.length > 0 || stagedFiles.length > 0 || stagedReferences.length > 0 || pendingHandoff !== undefined
   const sendGraceActive = recentSendKey === memoryKey && !hasComposerContent
-  const commandRunning = busy === 'command'
-  const stopOrCancel = () => {
-    if (!commandRunning) { void stopSession(); return }
-    // A tracked /compact can run for minutes; the stop control asks the Host to
-    // cancel it and keeps observing the confirmed terminal state.
-    void cancelCompaction().then(cancelled => { if (!cancelled) void stopSession() })
+  const removeQuote = (index: number) => {
+    if (!uploadingRef.current) setQuotes(current => current.filter((_, i) => i !== index))
   }
   // Action entries (attachments, tools, prompts) still need the channel, but the
   // text field itself only blocks on composer-local states so an offline draft
@@ -2675,6 +2678,8 @@ const ChatConversationPane = memo(function ChatConversationPane({
           </View>
         )}
         <FlatList
+          key={readingListKey}
+          contentOffset={initialContentOffset}
           ref={listRef}
           style={[styles.list, readableColumn]}
           contentContainerStyle={[styles.listContent, visibleMessages.length === 0 ? styles.emptyList : styles.shortConversation]}
@@ -2684,7 +2689,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
           initialNumToRender={initialNumToRender}
           maxToRenderPerBatch={1}
           updateCellsBatchingPeriod={32}
-          windowSize={3}
+          windowSize={windowSize}
           removeClippedSubviews={false}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"
@@ -2711,20 +2716,28 @@ const ChatConversationPane = memo(function ChatConversationPane({
               stopping={stopping}
             />
           ) : undefined}
-          ListHeaderComponent={historyHasMore ? (
+          ListHeaderComponent={hasHiddenSections || historyHasMore ? (
             <View>
-              {historyLoadingOlder ? (
-                <ActivityIndicator accessibilityLabel={strings.chat.loadingHistory} size="small" color={colors.muted} />
-              ) : <>
-                {historyTurnIncomplete && (
+              {/* Preserve the header height through automatic history loads.
+                  Replacing the buttons with a smaller spinner moves every row. */}
+              <View
+                style={historyLoadingOlder ? { opacity: 0 } : undefined}
+                pointerEvents={historyLoadingOlder ? 'none' : 'auto'}
+                accessibilityElementsHidden={historyLoadingOlder}
+                importantForAccessibility={historyLoadingOlder ? 'no-hide-descendants' : 'auto'}
+              >
+                {showCompleteTurn && (
                   <Pressable accessibilityRole="button" onPress={() => void loadOlderHistory('turn')} style={styles.olderButton}>
                     <Text style={styles.olderText}>{strings.chat.completeTurn}</Text>
                   </Pressable>
                 )}
-                <Pressable accessibilityRole="button" onPress={() => void loadOlderHistory()} style={styles.olderButton}>
-                  <Text style={styles.olderText}>{historyTurnIncomplete ? strings.chat.olderPage : strings.chat.older}</Text>
+                <Pressable accessibilityRole="button" onPress={() => showOlder(loadOlderHistory)} style={styles.olderButton}>
+                  <Text style={styles.olderText}>{showCompleteTurn && session.backend !== 'codex' ? strings.chat.olderPage : strings.chat.older}</Text>
                 </Pressable>
-              </>}
+              </View>
+              {historyLoadingOlder && (
+                <ActivityIndicator style={StyleSheet.absoluteFill} accessibilityLabel={strings.chat.loadingHistory} size="small" color={colors.muted} />
+              )}
             </View>
           ) : undefined}
         />
@@ -2795,7 +2808,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
               // editor is never mistaken for this composer's own echo.
               key={`${memoryKey}:${composerExpanded ? 'expanded' : 'inline'}`}
               backend={session.backend} draft={draft} input={mentionInput}
-              quotes={quotes} onRemoveQuote={index => setQuotes(current => current.filter((_, i) => i !== index))}
+              quotes={quotes} onRemoveQuote={uploadingFiles ? undefined : removeQuote}
               headerSlot={composerHeaderSlot}
               replyActive={replyActive && !acpReadOnly} stopping={stopping} commandRunning={commandRunning}
               hasComposerContent={hasComposerContent} connected={connected} editable={inputEditable}
@@ -2804,7 +2817,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
               onOpenExpand={() => setComposerExpanded(true)}
               onOpenActions={openPlusMenu}
               onOpenPrompts={openPromptsPicker}
-              onSubmit={() => void submit()} onStop={stopOrCancel}
+              onSubmit={() => void submit()} onStop={() => void stopSession()}
             />
           </ComposerFocusGate>
           </View>
@@ -2817,7 +2830,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
         backend={session.backend}
         draft={draft}
         quotes={quotes}
-        onRemoveQuote={index => setQuotes(current => current.filter((_, i) => i !== index))}
+        onRemoveQuote={uploadingFiles ? undefined : removeQuote}
         hasAttachments={images.length > 0 || stagedFiles.length > 0 || stagedReferences.length > 0 || pendingHandoff !== undefined}
         input={mentionInput}
         replyActive={replyActive && !acpReadOnly}
@@ -2825,7 +2838,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
         sending={sendGraceActive}
         sendDisabled={sendDisabled}
         onSubmit={() => void submit()}
-        onStop={stopOrCancel}
+        onStop={() => void stopSession()}
       />
       </View>
 

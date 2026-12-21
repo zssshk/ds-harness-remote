@@ -48,8 +48,16 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
   let resumeSequence = 0
   let confirmedRoute: { generation: number; signature: string } | undefined
   let gatewayWrite = Promise.resolve()
+  const failedGatewayDeletes = new Set<string>()
   function persistGateway(key: string, origin: string | null) {
-    gatewayWrite = gatewayWrite.then(() => saveHostGateway(key, origin)).catch(() => undefined)
+    gatewayWrite = gatewayWrite.then(async () => {
+      try {
+        await saveHostGateway(key, origin)
+        failedGatewayDeletes.delete(key)
+      } catch {
+        if (origin === null) failedGatewayDeletes.add(key)
+      }
+    })
     return gatewayWrite
   }
   return {
@@ -99,6 +107,7 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
         connectionProbeOrder: [],
         connectionNetworkDetails: undefined,
         hostDescriptor: undefined,
+        agentsOnly: false,
         hostSessionEvents: false,
         hostWorkspaceGit: false,
         hostWorkspaceGitTurns: false,
@@ -133,7 +142,8 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
         await runtime.closeActiveCursorStream(false)
         const { api, credentials } = await serverSession.authenticate(config.baseUrl, identity)
         await gatewayWrite
-        const stored = await loadHostGateway(routeKey).catch(() => null)
+        const stored = failedGatewayDeletes.has(routeKey) ? null : await loadHostGateway(routeKey).catch(() => null)
+        if (generation !== runtime.connectionGeneration) return false
         const gateway = isGatewayOrigin(config.baseUrl, stored)
           ? stored : await api.discoverHostGateway(device.deviceId)
         connectionLog('connect', { phase: 'starting', lane: gatewayLane(config.baseUrl, gateway) })
@@ -233,6 +243,9 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
                 set({
                   harnessTimeline: undefined,
                   connection: { phase: 'offline', stats: { mode: 'Disconnected', connected: false }, error: zhCN.runtime.hostClosed,
+                    // Only a confirmed data-leg loss may skip gateway jitter.
+                    ...(!learnedTransport || learnedTransport === 'relay' || closeOptions?.rediscoverGateway
+                      ? { errorCode: 'CONNECTION_FAILED' } : {}),
                     retryable: closeOptions?.retryable !== false },
                   connectionStage: undefined,
                   hostSessionEvents: false,
@@ -264,9 +277,9 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
         if (stored !== gateway) await persistGateway(routeKey, gateway)
         if (generation !== runtime.connectionGeneration) return false
         set({ connectionStage: 'loading' })
-        const proxy = runtime.connection.requireProxy()
-        // Catalogs belong to the category the user opens, not connection setup.
-        const hostDescriptor = await proxy.hostDescribe()
+        // An agents-only connection has no Harness descriptor or session mux.
+        const agentsOnly = runtime.connection.agentsOnly === true
+        const hostDescriptor = agentsOnly ? undefined : await runtime.connection.requireProxy().hostDescribe()
         const connectionNetworkDetails = await runtime.connection.getNetworkDetails().catch(() => undefined)
         if (generation !== runtime.connectionGeneration) return false
         const connectedStats = runtime.connection.getStats() ?? { mode: 'Relay', connected: true }
@@ -283,6 +296,7 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
         })()
         set({
           hostDescriptor,
+          agentsOnly,
           hostSessionEvents: runtime.connection.hasSessionEvents(),
           hostWorkspaceGit: runtime.connection.hasWorkspaceGit?.() ?? false,
           hostWorkspaceGitTurns: runtime.connection.hasWorkspaceGitTurns?.() ?? false,
@@ -311,8 +325,10 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
           advertisedSupported: runtime.connection.hasAttentionInbox?.() === true,
           client: runtime.connection.getAttentionClient?.(),
         })
-        await saveLastConnectedDeviceId(device.deviceId)
-        if (!recovering && generation === runtime.connectionGeneration && get().connection.phase === 'connected') {
+        // A storage failure must not retire an authenticated, usable carrier.
+        try { await saveLastConnectedDeviceId(device.deviceId) } catch { /* best-effort preference */ }
+        if (generation !== runtime.connectionGeneration || get().connection.phase !== 'connected') return false
+        if (!recovering) {
           const selected = get().selectedSession
           if (
             selected !== undefined
@@ -330,8 +346,8 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
         const failedStage = get().connectionStage
         if (failedStage === 'transport' || failedStage === 'secure') await persistGateway(routeKey, null)
         if (generation !== runtime.connectionGeneration) return false
-        console.warn('[dsh-remote] Connection setup failed at stage:', failedStage, error)
         await runtime.connection.close({ preserveRecovery: recovering && !isSessionAuthError(error) })
+        if (generation !== runtime.connectionGeneration) return false
         if (isSessionAuthError(error)) {
           await get().requireReauth(friendlyError(error))
           return false
@@ -382,8 +398,11 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
       set(state => ({ connection: { ...state.connection, phase: 'reconnecting', error: undefined } }))
       const task = (async () => {
         if (!await get().connectDevice(device, options)) return false
+        if (get().selectedDevice?.deviceId !== device.deviceId || get().connection.phase !== 'connected') return false
         const session = get().selectedSession
-        if (options.restoreSession !== false && session !== undefined) return get().openSession(session, { fillCompletedTurn: false })
+        if (options.restoreSession !== false && session !== undefined) {
+          return get().openSession(session, { fillCompletedTurn: false, recoveryAttempt: 0 })
+        }
         return true
       })()
       runtime.reconnectFlight = task
@@ -406,20 +425,11 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
       const report = (outcome: 'kept' | 'reconnect', attempt: number) => connectionLog('carrier-check', {
         reason, outcome, attempt, transport: connection.stats.mode, durationMs: Math.max(0, Date.now() - started),
       })
-      // Both probes may race onClose, explicit disconnect or Host replacement.
-      const canContinueAfterProbe = async () => {
-        const current = get()
-        if (sequence !== resumeSequence || current.reauthRequired || current.selectedDevice?.deviceId !== selectedDevice.deviceId) return false
-        // onClose can invalidate the generation while confirming a retryable
-        // offline carrier. Recover it before rejecting stale probe results.
-        if (current.connection.phase === 'offline') {
-          if (current.connection.retryable !== false) await get().reconnect()
-          return false
-        }
-        return generation === runtime.connectionGeneration && current.connection.phase === 'connected'
-      }
+      // onClose hands an offline carrier to the jittered recovery owner. A
+      // late health result must not compete with it or bypass its budget.
       const stillCurrent = () => sequence === resumeSequence && generation === runtime.connectionGeneration
-        && !get().reauthRequired && get().connection.phase === 'connected'
+        && !get().reauthRequired && get().selectedDevice?.deviceId === selectedDevice.deviceId
+        && get().connection.phase === 'connected'
       const restoreHealthySessionState = async () => {
         await get().refreshConnectionNetworkDetails()
         if (!stillCurrent()) return
@@ -471,10 +481,10 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
         }
       }
       const healthy = await runtime.connection.checkHealth(RESUME_HEALTH_TIMEOUT_MS, { fresh: reason !== 'foreground' }).catch(() => false)
-      if (!await canContinueAfterProbe()) return
+      if (!stillCurrent()) return
       if (!healthy) {
         const retryHealthy = await runtime.connection.checkHealth(RESUME_HEALTH_TIMEOUT_MS, { confirm: true }).catch(() => false)
-        if (!await canContinueAfterProbe()) return
+        if (!stillCurrent()) return
         if (!retryHealthy) {
           report('reconnect', 2)
           await get().reconnect()
@@ -503,17 +513,22 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
     async disconnect() {
       runtime.flushPendingMuxFrames()
       runtime.flushPendingCursorFrames()
-      ++runtime.connectionGeneration
+      const generation = ++runtime.connectionGeneration
       ++runtime.sessionLoadGeneration
       runtime.reconnectFlight = undefined
+      // Cancel pending recovery synchronously, before waiting on old streams.
+      set({ connection: disconnected, selectedDevice: undefined })
       runtime.clearPendingMuxFrames()
       runtime.clearHarnessCatalogSync()
       runtime.clearArchivedSessionsState?.()
       void useAttentionStore.getState().detachConnection()
       sessionFileStatCache.clear()
       await runtime.closeActiveCodexStream(false)
+      if (generation !== runtime.connectionGeneration) return
       await runtime.closeActiveCursorStream(false)
+      if (generation !== runtime.connectionGeneration) return
       await runtime.connection.close()
+      if (generation !== runtime.connectionGeneration) return
       runtime.codexModelSelections.clear()
       runtime.offlineOnlySessionIds.clear()
       runtime.clearCompletedCodexTurns()
@@ -524,6 +539,7 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
         connectionNetworkDetails: undefined,
         selectedDevice: undefined,
         hostDescriptor: undefined,
+        agentsOnly: false,
         hostSessionEvents: false,
         hostWorkspaceGit: false,
         hostWorkspaceGitTurns: false,
@@ -566,11 +582,16 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
     },
 
     setOffline() {
-      if (get().connection.phase !== 'disconnected') {
+      if (get().connection.phase !== 'disconnected' && get().connection.phase !== 'offline') {
+        const preserveRecovery = get().connection.phase === 'connected' || runtime.reconnectFlight !== undefined
         runtime.flushPendingMuxFrames()
         runtime.flushPendingCursorFrames()
         ++runtime.connectionGeneration
         ++runtime.sessionLoadGeneration
+        runtime.reconnectFlight = undefined
+        // Retire the dead carrier while keeping Android's existing service
+        // under the bounded recovery owner's control during a network loss.
+        void runtime.connection.close({ preserveRecovery }).catch(() => undefined)
         runtime.clearPendingMuxFrames()
         runtime.clearHarnessCatalogSync()
         runtime.clearArchivedSessionsState?.()

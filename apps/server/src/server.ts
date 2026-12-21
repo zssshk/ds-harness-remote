@@ -194,7 +194,11 @@ export function createRemoteServer(config: Config) {
   const trustedProxyIps = normalizeTrustedProxyIps(config.trustedProxyIps)
   const ice = config.ice ?? parseIceConfig({})
   const attentionWebhookUrl = parseAttentionWebhookUrl(config.attentionWebhookUrl)
-  const store = new Store(config.dataFile, config.account.trim(), config.password)
+  const pairingCfg: DevicePairingConfig = typeof config.devicePairing === 'boolean'
+    ? { enabled: config.devicePairing }
+    : (config.devicePairing ?? {})
+  const pairingEnabled = pairingCfg.enabled !== false
+  const store = new Store(config.dataFile, config.account.trim(), config.password, pairingEnabled)
   const assets = readAssets()
   // Web sessions are bound to one account: the login that created them.
   // (Multi-account fork: upstream kept only an expiry here.)
@@ -258,10 +262,6 @@ export function createRemoteServer(config: Config) {
   const p2p = config.p2p?.enabled === true
     ? new P2pSignaling(ice.stunUrls, config.p2p.history ?? fileP2pHistory(config.dataFile), req => clientAddress(req, trustedProxyIps))
     : undefined
-  const pairingCfg: DevicePairingConfig = typeof config.devicePairing === 'boolean'
-    ? { enabled: config.devicePairing }
-    : (config.devicePairing ?? {})
-  const pairingEnabled = pairingCfg.enabled !== false
   const pairingCreateRateLimit = pairingCfg.createRateLimit ?? 5
   const pairingResolveRateLimit = pairingCfg.resolveRateLimit ?? 30
   const pairingRequestRateLimit = pairingCfg.requestRateLimit ?? 120
@@ -333,7 +333,7 @@ export function createRemoteServer(config: Config) {
     if (pairing && method === 'POST' && path === '/api/v1/device-pairing/sessions') {
       rate(`pairing-create:${client}`, pairingCreateRateLimit)
       const { parsed } = await readPairingJsonBody(req)
-      json(res, 200, pairing.createSession(parsed))
+      json(res, 200, await pairing.createSession(parsed))
       return
     }
     if (pairing && method === 'POST' && path === '/api/v1/device-pairing/resolve') {
@@ -343,7 +343,7 @@ export function createRemoteServer(config: Config) {
       return
     }
     const pairingActionMatch = pairing && method === 'POST'
-      ? /^\/api\/v1\/device-pairing\/sessions\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/(claim|host\/status|mobile\/status|host\/confirm|host\/cancel|mobile\/cancel)$/i.exec(path)
+      ? /^\/api\/v1\/device-pairing\/sessions\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/(claim|host\/status|mobile\/status|host\/confirm|host\/cancel|mobile\/cancel)$/.exec(path)
       : null
     if (pairing && pairingActionMatch) {
       rate(`pairing-req:${client}`, pairingRequestRateLimit)
@@ -352,7 +352,7 @@ export function createRemoteServer(config: Config) {
       const { rootJsonText, parsed } = await readPairingJsonBody(req)
       const proof = readSinglePairingProofHeader(req)
       if (action === 'claim') {
-        json(res, 200, pairing.claim(sessionId, path, rootJsonText, parsed, proof))
+        json(res, 200, await pairing.claim(sessionId, path, rootJsonText, parsed, proof))
         return
       }
       if (action === 'host/status' || action === 'mobile/status') {
@@ -365,7 +365,7 @@ export function createRemoteServer(config: Config) {
         return
       }
       const side = action === 'host/cancel' ? 'host' : 'mobile'
-      json(res, 200, pairing.cancel(sessionId, side, path, rootJsonText, parsed, proof))
+      json(res, 200, await pairing.cancel(sessionId, side, path, rootJsonText, parsed, proof))
       return
     }
     if (method === 'GET' && path === '/api/v1/device-memberships') {
@@ -526,6 +526,15 @@ export function createRemoteServer(config: Config) {
       authorizeRegister()
       json(res, 200, await store.register(device, account, { allowExisting: !source, authorize: authorizeRegister })); return
     }
+    if (method === 'POST' && path === '/api/v1/devices/reauthorize') {
+      // Fork multi-account: reauthorization is anchored to the login
+      // session's account; another account's device is DEVICE_NOT_FOUND.
+      const session = accountAuth(req)
+      const { device } = deviceRegistrationRequestSchema.parse(await body(req))
+      json(res, 200, await store.reauthorize(device, session.account, () => {
+        if (accountAuth(req).account !== session.account) throw new ApiError('AUTH_INVALID', 401)
+      })); return
+    }
     if (method === 'POST' && path === '/api/v1/auth/refresh') {
       const data = deviceRefreshRequestSchema.parse(await body(req))
       json(res, 200, await store.refresh(data.deviceId, data.refreshToken)); return
@@ -586,12 +595,12 @@ export function createRemoteServer(config: Config) {
   return {
     server, store, gateway, logger,
     close: async () => {
-      pairing?.close()
       attentionWebhook?.close()
       gateway.close()
       const p2pClosed = p2p?.close()
       server.closeAllConnections()
       await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
+      await pairing?.close()
       await Promise.all([store.flush(), p2pClosed])
     },
   }

@@ -1,3 +1,4 @@
+import { compactPageBoundary } from '@ds-harness-remote/protocol'
 import {
   codexSubagentActivity,
   codexThreadSubagent,
@@ -122,11 +123,14 @@ export async function readCodexSession(
   return { thread, session }
 }
 
+export const CODEX_INITIAL_HISTORY_SIZE = 32
+export const CODEX_HISTORY_PAGE_SIZE = 120
+
 export async function readCodexHistoryPage(
   client: CodexRemoteClient,
   threadId: string,
   beforeSeq?: number,
-  maxMessages = 60,
+  maxMessages = CODEX_HISTORY_PAGE_SIZE,
   signal?: AbortSignal,
 ): Promise<SessionHistoryPage & { permissionPreset?: CodexPermissionPreset; goalActive?: boolean }> {
   const params = {
@@ -156,12 +160,14 @@ export async function readCodexHistoryPage(
     } satisfies HistoryEntry
   })
   // A non-advancing page must not clear the caller's retry cursor.
-  if (page.hasMore && events.length === 0) throw new Error(strings.runtime.codexInvalidResponse)
+  const boundary = compactPageBoundary(page.compactOldestSeq, beforeSeq, events)
+  if (page.hasMore && events.length === 0 && boundary.compactOldestSeq === undefined) throw new Error(strings.runtime.codexInvalidResponse)
   const activeTurnId = string(page.activeTurnId)
   const preset = string(page.permissionPreset)
   const permissionPreset = preset !== undefined && isCodexPermissionPreset(preset) ? preset : undefined
   return {
     events,
+    ...boundary,
     hasMore: page.hasMore,
     ...(typeof page.goalActive === 'boolean' ? { goalActive: page.goalActive } : {}),
     ...(permissionPreset === undefined ? {} : { permissionPreset }),
@@ -415,6 +421,7 @@ export function codexItemsToChat(items: DisplayHistoryItem[]): ChatItem[] {
       ...(activity === undefined ? {} : { arguments: JSON.stringify(activity) }),
       ...(item.kind === 'file-change' ? { toolKey: 'file_change' } : {}),
       ...(item.details?.type === 'commandExecution' ? { toolKey: 'codex.command' } : {}),
+      ...(item.details?.type === 'imageView' ? { toolKey: 'codex.read_image' } : {}),
       ...(item.details?.type === 'contextCompaction' ? { toolKey: 'codex.compaction' } : {}),
       ...(item.details?.type === 'collabAgentToolCall' || item.details?.type === 'subAgentActivity'
         ? { toolKey: 'codex.subagent' } : {}),
@@ -464,13 +471,15 @@ export function mergeCodexLive(current: ChatItem[], live: ChatItem[]): ChatItem[
     const index = next.findIndex(value => value.id === item.id)
     if (index < 0 && item.kind === 'message' && item.role === 'user') {
       const messageText = item.text
-      // Text is the only echo correlation codex offers; prefer the same-text
+      const turnId = item.turn
+      // Codex echoes lack a request ID. Within the turn prefer the same-text
       // candidate whose image presence matches so queued same-text sends do
       // not swap attachments, then fall back to FIFO order.
       const incomingHasImages = item.images !== undefined
       const textMatches = next.flatMap((value, index) => value.kind === 'message'
         && value.role === 'user'
         && value.id.startsWith('local:')
+        && (value.codexTurnId === undefined || value.codexTurnId === turnId)
         && value.text === messageText
         // A failed/canceled row is user-owned retry material; a later echo must
         // not consume it (it belongs to a different send).
@@ -484,7 +493,10 @@ export function mergeCodexLive(current: ChatItem[], live: ChatItem[]): ChatItem[
         if (local?.kind === 'message' && local.images !== undefined) item = { ...item, images: local.images }
         if (local?.kind === 'message' && local.files !== undefined) item = { ...item, files: local.files }
         if (local !== undefined && item.createdAt <= 0) item = { ...item, createdAt: local.createdAt }
-        next.splice(optimistic, 1)
+        // A delta, tool or even the full reply can arrive before this echo.
+        // The local send already owns its position in the conversation.
+        next[optimistic] = item
+        continue
       }
     }
     if (index < 0) next.push(item.createdAt > 0 ? item : { ...item, createdAt: Date.now() })

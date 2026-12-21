@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { RelaySendPacer, waitForRelayCapacity, SerialSend, ControlLease } from '@ds-harness-remote/webrtc'
 import {
   NoiseIkSession,
@@ -51,12 +52,13 @@ import {
   type RtcSelectedTransport,
   type RtcSignal,
 } from '@ds-harness-remote/webrtc'
-import type { ConnectionCloseDetail, ConnectionController } from './connection-controller.js'
+import { safeControlLogCode as allowlistedControlLogCode, type ConnectionCloseDetail, type ConnectionController } from './connection-controller.js'
 import type { ResolvedConfig } from './config.js'
 import type { HostIdentity, IdentityStore, TrustedPeer } from './identity-store.js'
 import type { SafeLogger } from './logging.js'
 import type { AuthorizedPeerDevice, HostServerApi } from './server-api.js'
 import { ServerApiError } from './server-api.js'
+import { credentialGeneration } from './server-credentials.js'
 import { createNodeWebSocket } from './node-websocket.js'
 import { TransportUpgradeHost, wrapUpgradedTransportFrame } from './transport-upgrade.js'
 import type { AuthenticatedPeerChannel } from './types.js'
@@ -117,6 +119,8 @@ export function resolveWebRtcNegotiateTimeoutMs(hint: unknown): number {
   return Math.min(MAX_WEBRTC_NEGOTIATE_TIMEOUT_MS, Math.max(MIN_WEBRTC_NEGOTIATE_TIMEOUT_MS, hint))
 }
 
+type StoredAuthorizationRevision = { captured: true; revision: string | undefined } | { captured: false }
+
 export class HostServerConnection {
   private socket?: WebSocketLike
   private forceCloseSocket?: (code: number, reason: string) => void
@@ -129,6 +133,8 @@ export class HostServerConnection {
   private lastActiveAt?: number
   private reconnectRequested = false
   private resumeQueued = false
+  private awaitingCredentialRenewal = false
+  private failedCredentialRevision: StoredAuthorizationRevision | undefined
   private authRecoveryAttempted = false
   private rtcFactory?: RtcPeerConnectionFactory
   private negotiatedCapabilities: string[] = ['transport.relay']
@@ -149,6 +155,7 @@ export class HostServerConnection {
     private readonly hostCapabilities: () => readonly string[] = () => [],
     private readonly harnessVersion?: string,
     private readonly onOnline?: () => void,
+    private readonly credentialRenewalPollMs: number = CREDENTIAL_RENEWAL_POLL_MS,
   ) {}
 
   start(): void {
@@ -169,7 +176,7 @@ export class HostServerConnection {
     this.resumeQueued = true
     void this.running.finally(() => {
       this.resumeQueued = false
-      if (!this.stopped) this.start()
+      if (!this.stopped && this.terminalError !== 'CONNECTION_REPLACED') this.start()
     })
   }
 
@@ -198,7 +205,7 @@ export class HostServerConnection {
     try {
       this.sendControl('host.attention.signal', { digest: validated })
     } catch (error) {
-      this.logger.debug('host attention signal skipped', { code: errorCode(error) })
+      this.logger.debug('host attention signal skipped', { code: safeControlLogCode(errorCode(error)) })
     }
   }
 
@@ -214,7 +221,9 @@ export class HostServerConnection {
 
   lastActivity(): number | undefined { return this.lastActiveAt }
 
-  isReconnecting(): boolean { return !this.online && !this.stopped && this.running !== undefined }
+  isReconnecting(): boolean {
+    return !this.online && !this.stopped && this.running !== undefined && !this.awaitingCredentialRenewal
+  }
 
   reconnect(): void {
     this.online = false
@@ -237,16 +246,20 @@ export class HostServerConnection {
 
   private async run(): Promise<void> {
     this.authRecoveryAttempted = false
+    let retryAfterDisconnect = false
     while (!this.stopped) {
       try {
-        await this.connectOnce()
+        await this.connectOnce(retryAfterDisconnect)
+        retryAfterDisconnect = !this.reconnectRequested
       } catch (error) {
+        retryAfterDisconnect = false
         if (this.stopped) return
         const code = errorCode(error)
         if (code === 'CREDENTIALS_REFRESHED') continue
         this.terminalError = code
         this.logger.warn('server control connection failed', {
-          code, retryable: isRetryable(error),
+          code: safeControlLogCode(code, error instanceof ControlConnectionError ? error.closeCode : undefined),
+          retryable: isRetryable(error),
           ...(error instanceof ServerApiError && error.phase !== undefined ? { phase: error.phase } : {}),
           ...(error instanceof ServerApiError && error.status !== undefined ? { status: error.status } : {}),
           ...(error instanceof ServerApiError && error.reason !== undefined ? { reason: error.reason } : {}),
@@ -265,6 +278,18 @@ export class HostServerConnection {
         if (TERMINAL_AUTH_ERRORS.has(code) || code === 'UNSUPPORTED_VERSION'
           || code === 'SERVER_CREDENTIALS_LOCK_DIRECTORY' || code === 'SERVER_CREDENTIALS_LOCK_UNSUPPORTED') {
           await this.dropTunnels()
+          if (code === 'CONNECTION_REPLACED') {
+            // A wake queued before the replacement must not reclaim the control socket.
+            this.reconnectRequested = false
+            return
+          }
+          if (this.config.reconnect.enabled
+            && (code === 'ACCOUNT_AUTH_REQUIRED' || code === 'AUTH_INVALID' || code === 'TOKEN_EXPIRED')
+            && await this.waitForCredentialRenewal(this.failedCredentialRevision)) continue
+          if (!this.stopped && this.reconnectRequested) {
+            this.reconnectRequested = false
+            continue
+          }
           return
         }
         if (!this.config.reconnect.enabled) return
@@ -281,18 +306,26 @@ export class HostServerConnection {
       // turn into a tight reconnect loop either.
       await this.waitBeforeRetry()
       if (this.reconnectRequested) {
+        retryAfterDisconnect = false
         this.reconnectRequested = false
         continue
       }
     }
   }
 
-  private async connectOnce(): Promise<void> {
-    const gatewayBaseUrl = await this.api.discoverHostGateway(this.identity) ?? this.api.baseUrl
+  private async connectOnce(retryAfterDisconnect: boolean): Promise<void> {
+    this.failedCredentialRevision = await this.readStoredAuthorizationRevision()
+    const route = await this.api.discoverHostGateway(this.identity)
+    const gatewayBaseUrl = route?.origin ?? this.api.baseUrl
     if (this.stopped) return
+    // Only shorten the first automatic retry of a previously online, cached endpoint.
+    const retryCached = retryAfterDisconnect && route?.source === 'cache' && gatewayBaseUrl === this.gatewayBaseUrl
     if (this.gatewayBaseUrl !== undefined && gatewayBaseUrl !== this.gatewayBaseUrl) await this.dropTunnels()
     this.gatewayBaseUrl = gatewayBaseUrl
     const credentials = await this.api.authenticate(this.identity)
+    // Use the receipt of the exact bearer sent in hello. A newer generation can
+    // already be on disk when authentication returns a cached credential.
+    this.failedCredentialRevision = { captured: true, revision: credentialGeneration(credentials) }
     if (this.stopped) return
     const offeredCapabilities = this.rtcFactoryProvider === undefined || this.config.forceRelay
       ? [RELAY_RESUME_CAPABILITY, ATTENTION_SIGNAL_CAPABILITY, 'transport.relay', 'transport.relay.attach', ...this.hostCapabilities()]
@@ -368,7 +401,7 @@ export class HostServerConnection {
         const cleanup = preserve
           ? Promise.all([...this.tunnels.values()].filter(tunnel => !tunnel.lease?.canDetach()).map(tunnel => this.dropTunnel(tunnel.connectionId)))
           : this.dropTunnels()
-        const invalidate = reroute || (!acknowledged && !this.stopped && error !== undefined)
+        const invalidate = reroute || (!acknowledged && !this.stopped && isGatewayHandshakeFailure(error))
           ? this.api.forgetHostGateway() : Promise.resolve()
         void Promise.allSettled([invalidate, cleanup]).finally(() => error === undefined ? resolve() : reject(error))
       }
@@ -567,7 +600,7 @@ export class HostServerConnection {
         }, timeoutMs)
         ;(livenessTimer as { unref?: () => void }).unref?.()
       }
-      upgradeTimer = setTimeout(() => closeSocket(4001, 'upgrade timeout'), 30_000)
+      upgradeTimer = setTimeout(() => closeSocket(4001, 'upgrade timeout'), retryCached ? 10_000 : 30_000)
       ;(upgradeTimer as { unref?: () => void }).unref?.()
       socket.onopen = () => {
         if (settled || closing || this.socket !== socket) return
@@ -631,7 +664,7 @@ export class HostServerConnection {
             }
             acknowledged = true
             onlineAt = Date.now()
-            sessionId = shortId(payload.connectionSessionId)
+            sessionId = sessionIdDigest(payload.connectionSessionId)
             clearTimeout(helloTimer)
             armLiveness()
             // Warm the RTC backend right away: loading it lazily inside the
@@ -650,7 +683,7 @@ export class HostServerConnection {
             this.terminalError = undefined
             this.logger.info('server control connection online', {
               serverVersion: payload.serverVersion,
-              connectionSessionId: shortId(payload.connectionSessionId),
+              connectionSessionId: sessionId,
             })
             for (const tunnel of this.tunnels.values()) tunnel.lease?.tick(true)
             this.onOnline?.()
@@ -670,7 +703,7 @@ export class HostServerConnection {
           const code = errorCode(error)
           this.terminalError = code
           this.logger.error('server control frame failed', {
-            code,
+            code: safeControlLogCode(code),
             reason: diagnosticReason(error),
           })
           closeSocket(4008, 'invalid control frame')
@@ -694,7 +727,7 @@ export class HostServerConnection {
     }).catch(async error => {
       if (!this.stopped && errorCode(error) === 'DEVICE_REVOKED') {
         const cleared = await this.api.clearAuthorization(credentials).catch(clearError => {
-          this.logger.error('failed to clear revoked Host authorization', { code: errorCode(clearError) })
+          this.logger.error('failed to clear revoked Host authorization', { code: safeControlLogCode(errorCode(clearError)) })
         })
         if (cleared === false) {
           this.terminalError = undefined
@@ -768,7 +801,7 @@ export class HostServerConnection {
           retryable: payload.retryable,
         })
         const fields = {
-          code: payload.code,
+          code: safeControlLogCode(payload.code),
           connectionId: shortId(payload.connectionId),
           retryable: payload.retryable,
         }
@@ -778,22 +811,22 @@ export class HostServerConnection {
         if (payload.retryable) this.logger.info('server closed a remote connection', fields)
         else this.logger.warn('server closed a remote connection', fields)
       } else if (payload.code === 'AUTH_INVALID' || payload.code === 'TOKEN_EXPIRED') {
-        this.logger.warn('server returned a control error', { code: payload.code, retryable: payload.retryable })
+        this.logger.warn('server returned a control error', { code: safeControlLogCode(payload.code), retryable: payload.retryable })
         if (this.forceCloseSocket) this.forceCloseSocket(4002, payload.code)
         else this.socket?.close(4002, payload.code)
       } else if (payload.code === 'UNSUPPORTED_VERSION') {
         this.terminalError = payload.code
-        this.logger.warn('server returned a control error', { code: payload.code, retryable: payload.retryable })
+        this.logger.warn('server returned a control error', { code: safeControlLogCode(payload.code), retryable: payload.retryable })
         if (this.forceCloseSocket) this.forceCloseSocket(4011, 'unsupported version')
         else this.socket?.close(4011, 'unsupported version')
       } else if (payload.code === 'CONNECTION_REPLACED') {
         this.terminalError = payload.code
-        this.logger.warn('server returned a control error', { code: payload.code, retryable: payload.retryable })
+        this.logger.warn('server returned a control error', { code: safeControlLogCode(payload.code), retryable: payload.retryable })
         if (this.forceCloseSocket) this.forceCloseSocket(4003, 'connection replaced')
         else this.socket?.close(4003, 'connection replaced')
       } else {
         this.terminalError = payload.code
-        this.logger.warn('server returned a control error', { code: payload.code, retryable: payload.retryable })
+        this.logger.warn('server returned a control error', { code: safeControlLogCode(payload.code), retryable: payload.retryable })
       }
       return
     }
@@ -1724,6 +1757,99 @@ export class HostServerConnection {
     }
   }
 
+  private async readStoredAuthorizationRevision(): Promise<StoredAuthorizationRevision> {
+    if (typeof this.api.storedAuthorizationRevision !== 'function') return { captured: false }
+    try {
+      return { captured: true, revision: await this.api.storedAuthorizationRevision() }
+    } catch {
+      return { captured: false }
+    }
+  }
+
+  /** Wait for a new authorization without replaying a rejected credential. */
+  private async waitForCredentialRenewal(captured: StoredAuthorizationRevision | undefined): Promise<boolean> {
+    if (typeof this.api.hasUsableStoredAuthorization !== 'function') return false
+    const revisionProbe = typeof this.api.storedAuthorizationRevision === 'function'
+      ? this.api.storedAuthorizationRevision.bind(this.api)
+      : undefined
+    let initialRevision = captured?.captured === true ? captured.revision : undefined
+    if (captured?.captured !== true && revisionProbe !== undefined) {
+      try {
+        initialRevision = await revisionProbe()
+      } catch {
+        initialRevision = undefined
+      }
+    }
+    this.awaitingCredentialRenewal = true
+    try {
+      return await new Promise<boolean>(resolve => {
+        let settled = false
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const finish = (renewed: boolean): void => {
+          if (settled) return
+          settled = true
+          if (timer !== undefined) {
+            clearTimeout(timer)
+            timer = undefined
+          }
+          if (this.retryWake === wake) this.retryWake = undefined
+          resolve(renewed)
+        }
+        const check = async (): Promise<void> => {
+          if (settled) return
+          if (this.stopped || this.reconnectRequested) {
+            finish(false)
+            return
+          }
+          let usable = false
+          try {
+            usable = await this.api.hasUsableStoredAuthorization()
+          } catch {
+            usable = false
+          }
+          if (usable && revisionProbe !== undefined) {
+            try {
+              const currentRevision = await revisionProbe()
+              usable = initialRevision === undefined
+                ? currentRevision !== undefined
+                : currentRevision !== initialRevision
+            } catch {
+              usable = false
+            }
+          }
+          if (settled) return
+          if (usable) {
+            this.api.resetCachedCredentials?.()
+            this.terminalError = undefined
+            finish(true)
+            return
+          }
+          if (this.stopped || this.reconnectRequested) {
+            finish(false)
+            return
+          }
+          timer = setTimeout(() => {
+            timer = undefined
+            void check()
+          }, this.credentialRenewalPollMs)
+          timer.unref?.()
+        }
+        const wake = (): void => {
+          if (timer !== undefined) {
+            clearTimeout(timer)
+            timer = undefined
+          }
+          if (this.stopped || this.reconnectRequested) finish(false)
+          else void check()
+        }
+        this.retryWake = wake
+        void check()
+      })
+    } finally {
+      this.awaitingCredentialRenewal = false
+    }
+  }
+
   private waitBeforeRetry(): Promise<void> {
     // Full jitter over the configured maximum (AWS "full jitter"): every
     // retry draws uniformly from [0, maxDelayMs], so the fleet spreads out
@@ -1738,6 +1864,8 @@ export class HostServerConnection {
     })
   }
 }
+
+const CREDENTIAL_RENEWAL_POLL_MS = 5_000
 
 const TERMINAL_AUTH_ERRORS = new Set([
   'CONNECTION_REPLACED',
@@ -2035,6 +2163,17 @@ class ControlConnectionError extends Error {
   }
 }
 
+// Authentication, recovery-ticket rejection, throttling and protocol errors do
+// not invalidate a working route. Explicit rediscovery is handled separately.
+function isGatewayHandshakeFailure(error: Error | undefined): boolean {
+  if (!(error instanceof ControlConnectionError) || error.code !== 'CONNECTION_FAILED') return false
+  if (error.phase === 'ws_upgrade' && error.reason?.startsWith('http_')) {
+    return error.reason !== 'http_429' && error.reason !== 'http_401' && error.reason !== 'http_403'
+  }
+  return (error.phase === 'ws_upgrade' || error.phase === 'ws_hello')
+    && error.closeCode !== 4008 && error.closeCode !== 4012
+}
+
 const KNOWN_CONTROL_CLOSE_REASONS: Readonly<Record<string, string>> = {
   'server shutdown': 'server_shutdown',
   'heartbeat timeout': 'heartbeat_timeout',
@@ -2057,15 +2196,23 @@ const KNOWN_CONTROL_CLOSE_REASONS: Readonly<Record<string, string>> = {
 }
 
 const SAFE_SOCKET_ERROR_CODE_RE = /^(?:E[A-Z0-9_]{2,31}|ERR_TLS_[A-Z0-9_]{2,40}|CERT_[A-Z0-9_]{2,40}|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|UNABLE_TO_VERIFY_LEAF_SIGNATURE|UNABLE_TO_GET_ISSUER_CERT(?:_LOCALLY)?)$/
-const SAFE_CONTROL_LOG_CODE_RE = /^[A-Z][A-Z0-9_]{2,63}$/
 const UNEXPECTED_SERVER_RESPONSE_RE = /\bUnexpected server response:\s*([1-5]\d{2})\b/
 
 function safeCloseCode(code: number): number | undefined {
   return Number.isSafeInteger(code) && code >= 0 && code <= 65_535 ? code : undefined
 }
 
-function safeControlLogCode(code: string, wsCloseCode: number): string {
-  return SAFE_CONTROL_LOG_CODE_RE.test(code) ? code : closeCode(wsCloseCode)
+function safeControlLogCode(code: string, wsCloseCode?: number): string {
+  return allowlistedControlLogCode(code, wsCloseCode === undefined ? 'CONNECTION_FAILED' : closeCode(wsCloseCode))
+}
+
+/**
+ * Digest a Server-supplied control session ID so logs can correlate online and
+ * closed events without ever echoing raw characters (including short values or
+ * path-like strings).
+ */
+function sessionIdDigest(value: string): string {
+  return createHash('sha256').update(value).digest('hex').slice(0, 12)
 }
 
 /**

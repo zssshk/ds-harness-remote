@@ -17,6 +17,7 @@ import { LoopbackHost } from './loopback-host.js'
 import { TerminalPolicy } from './terminal-policy.js'
 import { createEvent, REMOTE_SESSION_EVENTS_CAPABILITY, type RemoteWorkspaceTypeDescription } from '@ds-harness-remote/protocol'
 import { ConnectionController } from './connection-controller.js'
+import { RemoteRpcPolicy, type RemoteRpcCatalog, type RemoteRpcPlugin } from './remote-rpc-plugins.js'
 import type { ResolvedConfig } from './config.js'
 import type { HostIdentity, IdentityStore } from './identity-store.js'
 import {
@@ -63,6 +64,7 @@ import type { AcpPeerBridge, PublishAcpFrame } from './acp/peer-bridge.js'
 import { RpcError, workspaceFileFailure } from './safe-error.js'
 import { CodexWorkspaceBridge, CodexWorkspaceState, type RemoteTerminalSpawner } from './codex-workspace-bridge.js'
 import { HiveHost } from './hive/host.js'
+import type { HiveChange } from './hive/settings.js'
 
 export interface HostConnectedClient {
   deviceId: string
@@ -93,9 +95,10 @@ export class HostPluginRuntime {
   private readonly terminalOwners = new Map<string, string>()
   private readonly uploadBudget = new WorkspaceUploadBudget()
   private readonly loopbackHosts = new Set<LoopbackHost>()
-  private readonly hivePeers = new Set<(enabled: boolean) => void>()
+  private readonly hivePeers = new Map<(enabled: boolean) => void, () => HiveHost | undefined>()
   private terminalEnabled: boolean
   private loopbackPorts: readonly number[]
+  private remoteRpcAllowlist: RemoteRpcPolicy
   private readonly webServicePolicies = new Map<number, AbortController>()
   private identity?: HostIdentity
   private readonly serverApi?: HostServerApi
@@ -145,9 +148,12 @@ export class HostPluginRuntime {
     // simply lends nothing instead of failing to start.
     private readonly modelShareFactory?: (deviceId: string, localHostId?: string) => ModelShareHost | undefined,
     readArchivedSessionIds?: ReadArchivedSessionIds,
+    remoteSettingsEntryId?: string,
+    private readonly rpcCatalog?: RemoteRpcCatalog,
   ) {
     this.terminalEnabled = config.terminal.enabled
     this.loopbackPorts = [...config.loopback.ports]
+    this.remoteRpcAllowlist = new RemoteRpcPolicy(config.remoteRpcAllowlist, config.remoteRpcPluginGrants, rpcCatalog)
     for (const port of this.loopbackPorts) this.webServicePolicies.set(port, new AbortController())
     this.readArchivedSessionIds = () => (
       readArchivedSessionIdsSafe(readArchivedSessionIds)
@@ -298,16 +304,20 @@ export class HostPluginRuntime {
             this.turnDiff,
             { mode: context.transportMode, member: context.memberRelayUpload },
             this.readArchivedSessionIds,
+            undefined,
+            () => this.remoteRpcAllowlist,
+            remoteSettingsEntryId,
           )
         : undefined
       if (codex && harnessRemote && peerGateway) {
         const dsh = harnessSessionGeneration(this.harnessVersion) === 'v3' ? { bridge: harnessRemote, gateway: peerGateway } : undefined
         const toggle = (enabled: boolean) => {
           if (enabled === Boolean(hive)) return
-          hive = enabled ? new HiveHost(codex, () => this.codex.isAvailable(), cursor, () => this.acp.availableBackends(), dsh) : undefined
+          hive = enabled ? new HiveHost(codex, () => this.codex.isAvailable(), cursor, () => this.acp.availableBackends(), dsh,
+            () => this.codex.hiveWorkspaceRoots(context.connectionId)) : undefined
           harnessRemote.setHive(hive)
         }
-        this.hivePeers.add(toggle)
+        this.hivePeers.set(toggle, () => hive)
         harnessRemote.onDispose(() => this.hivePeers.delete(toggle))
         toggle(this.config.hive?.enabled === true)
       }
@@ -392,13 +402,38 @@ export class HostPluginRuntime {
     }
   }
 
+  listHiveRooms() {
+    return Array.from(this.hivePeers.values()).flatMap(current => current()?.settingsRooms() ?? [])
+  }
+
+  async applyHiveChange(target: HiveChange): Promise<boolean> {
+    for (const current of this.hivePeers.values()) {
+      const change = current()?.applySettingsChange(target)
+      if (change) {
+        await change
+        return true
+      }
+    }
+    return false
+  }
+
   setHiveEnabled(enabled: boolean): void {
     this.config.hive = { enabled }
-    for (const toggle of this.hivePeers) toggle(enabled)
+    for (const toggle of this.hivePeers.keys()) toggle(enabled)
   }
 
   setTerminalEnabled(enabled: boolean): void {
     this.terminalEnabled = enabled
+  }
+
+  remoteRpcPlugins(): RemoteRpcPlugin[] {
+    return this.rpcCatalog?.list() ?? []
+  }
+
+  setRemoteRpcAllowlist(endpoints: readonly string[], grants: RemoteRpcPlugin[] = []): void {
+    this.config.remoteRpcAllowlist = [...endpoints]
+    this.config.remoteRpcPluginGrants = grants
+    this.remoteRpcAllowlist = new RemoteRpcPolicy(endpoints, grants, this.rpcCatalog)
   }
 
   setLoopbackPorts(ports: readonly number[]): void {
@@ -823,7 +858,7 @@ export class HostPluginRuntime {
       undefined,
       this.config.forceRelay
         ? undefined
-        : () => loadNodeRtcFactory({ routeTargets: this.config.serverUrl === undefined ? [] : [this.config.serverUrl] }),
+        : () => loadNodeRtcFactory({ logger: this.logger, routeTargets: this.config.serverUrl === undefined ? [] : [this.config.serverUrl] }),
       () => this.hostCapabilities(),
       this.harnessVersion,
       () => this.attention.publishCurrentDigestIfActive(),

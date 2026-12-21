@@ -20,6 +20,7 @@ export interface RemoteStatus {
   controlUnavailable?: boolean
   remoteToolsEnabled?: boolean
   taskNotificationsEnabled?: boolean
+  sidebarEntry?: SidebarEntryStyle
   startupError?: {
     code: string
     message: string
@@ -181,6 +182,8 @@ export interface CursorWorkspaceView extends RemoteWorkspaceView {
 }
 
 export interface RemoteWorkspaceSelection {
+  /** Desktop-only receipt carried through workspace reload. Never sent to the Host. */
+  notification?: { id: string; updatedAt?: number }
   targetDeviceId: string
   workspaceId: string
   backend?: string
@@ -225,6 +228,8 @@ interface PluginSettings {
   hostControl?: { enabled?: boolean }
   loopback?: { ports?: number[] }
   remoteTools?: { enabled?: boolean }
+  remoteRpcAllowlist?: string[]
+  remoteRpcPluginGrants?: import('../remote-rpc-plugins.js').RemoteRpcPlugin[]
   notifications?: { enabled?: boolean }
   forceRelay?: boolean
   logLevel?: 'debug' | 'info' | 'warn' | 'error'
@@ -278,6 +283,7 @@ export interface RemoteToolsPreference {
 export type PortalRenderer = (children: unknown, container: Element) => unknown
 
 export interface PluginSettingsView {
+  remoteRpcPlugins?: import('../remote-rpc-plugins.js').RemoteRpcPlugin[]
   config: PluginSettings
   deviceName: string
   writable: boolean

@@ -348,11 +348,12 @@ export class Gateway {
   private drop(link: Link, code: string): void {
     this.links.delete(link.id)
     this.recordDroppedLink(link)
+    const retryable = code !== 'MEMBERSHIP_REQUIRED'
     if (this.isPeerActive(link.hostPeer) && link.hostPeer.modern) {
-      this.send(link.hostPeer, createControlFrame('error', { code, message: code, connectionId: link.id, retryable: true }))
+      this.send(link.hostPeer, createControlFrame('error', { code, message: code, connectionId: link.id, retryable }))
     }
     if (this.isPeerActive(link.clientPeer)) {
-      this.send(link.clientPeer, createControlFrame('error', { code, message: code, connectionId: link.id, retryable: true }))
+      this.send(link.clientPeer, createControlFrame('error', { code, message: code, connectionId: link.id, retryable }))
     }
   }
   private closePeerSocket(peer: Peer, code: string): void {
@@ -683,10 +684,13 @@ export class Gateway {
       if (peer.role !== 'client') throw new ApiError('MEMBERSHIP_REQUIRED')
       const targetDevice = this.store.getRaw(request.hostDeviceId)
       // Fork account isolation: another account's host falls through to the
-      // HOST_OFFLINE branch below; only same-account targets can fail here
-      // with MEMBERSHIP_REQUIRED (upstream #1091 pairing restriction).
-      if (targetDevice && targetDevice.account === peer.account && (targetDevice.revoked || !this.store.membershipFor(peer.id, request.hostDeviceId))) {
-        throw new ApiError('MEMBERSHIP_REQUIRED')
+      // HOST_OFFLINE branch below; only same-account targets fail here with
+      // MEMBERSHIP_REQUIRED. No connectionId yet, so send the error frame
+      // instead of throwing, which would close the Client's other Host links.
+      if (targetDevice && targetDevice.account === peer.account
+        && (targetDevice.revoked || !this.store.membershipFor(peer.id, request.hostDeviceId))) {
+        this.send(peer, createControlFrame('error', { code: 'MEMBERSHIP_REQUIRED', message: 'MEMBERSHIP_REQUIRED', retryable: false }))
+        return
       }
       const candidateHost = this.peers.get(request.hostDeviceId)
       if (candidateHost && Date.now() - candidateHost.lastPong > this.heartbeatDisconnectMs) {
@@ -702,9 +706,8 @@ export class Gateway {
       const host = this.peers.get(request.hostDeviceId)
       // A host of another account is indistinguishable from an offline host:
       // the client must not learn that it exists.
-      if (!host || host.role !== 'host' || host.account !== peer.account) { this.send(peer, createControlFrame('error', { code: 'HOST_OFFLINE', message: 'Host is offline.', retryable: true })); return }
+      if (!targetDevice || !host || host.role !== 'host' || host.account !== peer.account) { this.send(peer, createControlFrame('error', { code: 'HOST_OFFLINE', message: 'Host is offline.', retryable: true })); return }
       this.store.get(host.id, peer.account)
-      if (!this.store.membershipFor(peer.id, host.id)) throw new ApiError('MEMBERSHIP_REQUIRED')
       if (!request.preferredTransports.includes('relay') || !peer.capabilities.includes('transport.relay') || !host.capabilities.includes('transport.relay')) throw new ApiError('CAPABILITY_NOT_SUPPORTED')
       // The link coordinates only transports both peers actually advertised;
       // the Host receives the same intersection so it never sees a transport
@@ -714,7 +717,7 @@ export class Gateway {
       if (preferredTransports.length === 0) throw new ApiError('CAPABILITY_NOT_SUPPORTED')
       const isModernHost = host.modern
       const shouldDrop = (existing: Link) =>
-        existing.clientPeer === peer || (!isModernHost && existing.host === host.id)
+        existing.host === host.id && (existing.clientPeer === peer || !isModernHost)
       let clientLinkCount = 0
       let provisionalPairCount = 0
       let survivingLinkCount = 0

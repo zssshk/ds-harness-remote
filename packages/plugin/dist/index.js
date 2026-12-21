@@ -2278,7 +2278,7 @@ var require_websocket = __commonJS({
     var http2 = __require("http");
     var net2 = __require("net");
     var tls3 = __require("tls");
-    var { randomBytes: randomBytes18, createHash: createHash11 } = __require("crypto");
+    var { randomBytes: randomBytes18, createHash: createHash12 } = __require("crypto");
     var { Duplex, Readable: Readable2 } = __require("stream");
     var { URL: URL2 } = __require("url");
     var PerMessageDeflate2 = require_permessage_deflate();
@@ -2946,7 +2946,7 @@ var require_websocket = __commonJS({
           abortHandshake(websocket, socket, "Invalid Upgrade header");
           return;
         }
-        const digest = createHash11("sha1").update(key + GUID).digest("base64");
+        const digest = createHash12("sha1").update(key + GUID).digest("base64");
         if (res.headers["sec-websocket-accept"] !== digest) {
           abortHandshake(websocket, socket, "Invalid Sec-WebSocket-Accept header");
           return;
@@ -3315,7 +3315,7 @@ var require_websocket_server = __commonJS({
     var EventEmitter3 = __require("events");
     var http2 = __require("http");
     var { Duplex } = __require("stream");
-    var { createHash: createHash11 } = __require("crypto");
+    var { createHash: createHash12 } = __require("crypto");
     var extension3 = require_extension();
     var PerMessageDeflate2 = require_permessage_deflate();
     var subprotocol2 = require_subprotocol();
@@ -3622,7 +3622,7 @@ var require_websocket_server = __commonJS({
           );
         }
         if (this._state > RUNNING) return abortHandshake(socket, 503);
-        const digest = createHash11("sha1").update(key + GUID).digest("base64");
+        const digest = createHash12("sha1").update(key + GUID).digest("base64");
         const headers = [
           "HTTP/1.1 101 Switching Protocols",
           "Upgrade: websocket",
@@ -65708,6 +65708,19 @@ var workspaceDownloadDescriptorSchema = external_exports.object({
   chunkBytes: external_exports.literal(WORKSPACE_DOWNLOAD_LARGE_CHUNK_BYTES).optional(),
   office: workspaceOfficeMetadataSchema.strict().optional()
 }).strict();
+function compactPageBoundary(value, beforeSeq, events) {
+  if (value === void 0)
+    return {};
+  const seq = external_exports.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).parse(value);
+  if (beforeSeq !== void 0 && seq >= beforeSeq || events?.some((row) => row.event.seq >= 0 && row.event.seq < seq)) {
+    throw new Error("Invalid compact history boundary");
+  }
+  return { compactOldestSeq: seq };
+}
+var historyConfigureSchema = external_exports.union([
+  external_exports.object({ compact: external_exports.boolean() }).strict(),
+  external_exports.object({ compact: external_exports.literal(true), filterTools: external_exports.literal(true) }).strict()
+]);
 function selectCapabilities(offered, supported) {
   const offeredCapabilities = new Set(offered);
   return [...new Set(supported)].filter((capability) => offeredCapabilities.has(capability));
@@ -74576,6 +74589,9 @@ var credentialSchema = external_exports.object({
   refreshTokenExpiresAt: external_exports.number().int().positive()
 }).strict();
 var revisions = /* @__PURE__ */ new WeakMap();
+function credentialGeneration(snapshot2) {
+  return revisions.get(snapshot2);
+}
 function sameCredentialSnapshot(a, b) {
   return a !== void 0 && revisions.has(a) && revisions.has(b) && a.deviceId === b.deviceId && a.serverUrl === b.serverUrl && a.refreshToken === b.refreshToken && a.accessToken === b.accessToken && revisions.get(a) === revisions.get(b);
 }
@@ -74823,13 +74839,14 @@ async function participants(lock) {
     const record15 = await readLockRecord(path);
     if (record15 === void 0) continue;
     const match = new RegExp(`^${id7} (choosing|[1-9]\\d*)\\n$`).exec(record15);
-    if (match === null) throw new ServerCredentialsBusyError();
+    const reserved = process.platform === "android" && record15 === "";
+    if (match === null && !reserved) throw new ServerCredentialsBusyError();
     const pid = Number(id7.slice(0, id7.indexOf("-")));
     if (await ownerExited(pid)) {
       await rm(path, { force: true });
       continue;
     }
-    const ticket = match[1] === "choosing" ? void 0 : Number(match[1]);
+    const ticket = match === null || match[1] === "choosing" ? void 0 : Number(match[1]);
     if (ticket !== void 0 && !Number.isSafeInteger(ticket)) throw new ServerCredentialsBusyError();
     result.push({ id: id7, ...ticket === void 0 ? {} : { ticket } });
   }
@@ -74855,7 +74872,18 @@ async function publishExclusive(path, record15) {
             throw reason;
           });
           if (metadata?.isDirectory()) throw new ServerCredentialsLockDirectoryError();
-          if (metadata === void 0) throw new ServerCredentialsLockUnsupportedError();
+          if (metadata === void 0) {
+            if (process.platform !== "android") throw new ServerCredentialsLockUnsupportedError();
+            const reservation = await openPrivateFile(path, "wx", 384);
+            try {
+              await reservation.close();
+              await rename(temporary, path);
+            } catch (failure4) {
+              await rm(path, { force: true });
+              throw failure4;
+            }
+            return;
+          }
         }
       }
       throw error62;
@@ -75867,6 +75895,235 @@ defineMethod("transform", [
 // packages/plugin/src/sidebar-entry.ts
 var DEFAULT_SIDEBAR_ENTRY = "compact";
 
+// packages/plugin/src/typert-gateway-contract.ts
+var LOCAL_ONLY_NAMESPACES = /* @__PURE__ */ new Set(["dynamicCordisRunner"]);
+
+// packages/plugin/src/remote-rpc-limits.ts
+var MAX_ADDITIONAL_REMOTE_RPC_ENDPOINTS = 64;
+var MAX_ADDITIONAL_REMOTE_RPC_ENDPOINT_LENGTH = 128;
+
+// packages/plugin/src/remote-rpc-allowlist.ts
+var ENDPOINT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+var PROTOTYPE_KEYS = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype"]);
+var RESERVED_REMOTE_RPC_NAMESPACES = /* @__PURE__ */ new Set([
+  ...Array.from(LOCAL_ONLY_NAMESPACES, (name2) => name2.toLowerCase()),
+  "$events",
+  "account",
+  "acp",
+  "actioncards",
+  "agent",
+  "agentbackends",
+  "agentpresets",
+  "agentteams",
+  "appcast",
+  "approval",
+  "approvals",
+  "browser",
+  "claudecodemods",
+  "codex",
+  "commandfeedback",
+  "commands",
+  "computer",
+  "computeruse",
+  "configeditor",
+  "connectoraccounts",
+  "cordis",
+  "cottranslation",
+  "credentials",
+  "cuaaccess",
+  "deepseekaccount",
+  "desktop",
+  "desktopfiles",
+  "devicehub",
+  "directorypicker",
+  "ds-harness-remote",
+  "ds-remote",
+  "dsbot",
+  "dsh-remote",
+  "dynamiccordis",
+  "filepicker",
+  "filereferences",
+  "files",
+  "filesystem",
+  "fileuploads",
+  "fs",
+  "gateway",
+  "goals",
+  "harness",
+  "hive",
+  "host",
+  "job",
+  "llm",
+  "loopback",
+  "mcpmanager",
+  "messagefeedback",
+  "models",
+  "native",
+  "officekit",
+  "officetopdf",
+  "permission",
+  "permissionpresets",
+  "permissions",
+  "plugin",
+  "plugininventory",
+  "pluginmanager",
+  "pluginmarket",
+  "pluginrecommendations",
+  "pluginregistryprobe",
+  "plugins",
+  "process",
+  "productanalytics",
+  "remote",
+  "remoteaccess",
+  "remotedesktop",
+  "remoteimages",
+  "remoteuploads",
+  "schedule",
+  "session",
+  "sessionautoresume",
+  "sessionfeedback",
+  "sessionreferenceresolver",
+  "sessionreferences",
+  "sessionstatus",
+  "settings",
+  "shell",
+  "skills",
+  "speech",
+  "subagent",
+  "subagents",
+  "subprocess",
+  "terminal",
+  "toolresults",
+  "transfer",
+  "userapproval",
+  "userquestions",
+  "web",
+  "webserver",
+  "workspace",
+  "workspacefiles"
+]);
+function isValidAdditionalRemoteRpcEndpoint(value) {
+  if (typeof value !== "string" || value.length === 0 || value.length > MAX_ADDITIONAL_REMOTE_RPC_ENDPOINT_LENGTH) {
+    return false;
+  }
+  if (!ENDPOINT_PATTERN.test(value)) return false;
+  const slash = value.indexOf("/");
+  const namespace = value.slice(0, slash);
+  const method = value.slice(slash + 1);
+  if (PROTOTYPE_KEYS.has(namespace) || PROTOTYPE_KEYS.has(method)) return false;
+  return !RESERVED_REMOTE_RPC_NAMESPACES.has(namespace.toLowerCase());
+}
+function normalizeRemoteRpcAllowlist(values) {
+  if (values === void 0 || values === null) return [];
+  if (!Array.isArray(values)) throw new TypeError("remoteRpcAllowlist must be an array of endpoint names");
+  if (values.length > MAX_ADDITIONAL_REMOTE_RPC_ENDPOINTS) {
+    throw new TypeError(`remoteRpcAllowlist supports at most ${MAX_ADDITIONAL_REMOTE_RPC_ENDPOINTS} endpoints`);
+  }
+  const normalized = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const raw of values) {
+    if (typeof raw !== "string") throw new TypeError("remoteRpcAllowlist entries must be strings");
+    const value = raw.trim();
+    if (!isValidAdditionalRemoteRpcEndpoint(value)) {
+      throw new TypeError("remoteRpcAllowlist contains an invalid or reserved endpoint.");
+    }
+    if (seen.has(value)) continue;
+    seen.add(value);
+    normalized.push(value);
+  }
+  return normalized;
+}
+function storedRemoteRpcAllowlist(values) {
+  try {
+    return normalizeRemoteRpcAllowlist(values);
+  } catch {
+    return [];
+  }
+}
+function isAdditionalRemoteRpcEndpointAllowed(endpoint, allowlist) {
+  return allowlist !== void 0 && allowlist.has(endpoint) && isValidAdditionalRemoteRpcEndpoint(endpoint);
+}
+
+// packages/plugin/src/remote-rpc-plugins.ts
+var packageName = external_exports.string().max(214).regex(/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/).refine((name2) => !name2.startsWith("@deepseek-ai/") && name2 !== "ds-harness-remote" && name2 !== "@dsh-remote/plugin");
+var pluginGrants = external_exports.array(external_exports.object({
+  packageName,
+  endpoints: external_exports.array(external_exports.string().refine(isValidAdditionalRemoteRpcEndpoint)).min(1).max(MAX_ADDITIONAL_REMOTE_RPC_ENDPOINTS)
+}).strict()).max(MAX_ADDITIONAL_REMOTE_RPC_ENDPOINTS).refine((grants) => {
+  const endpoints = grants.flatMap((grant) => grant.endpoints);
+  return endpoints.length <= MAX_ADDITIONAL_REMOTE_RPC_ENDPOINTS && new Set(endpoints).size === endpoints.length && new Set(grants.map((grant) => grant.packageName)).size === grants.length;
+});
+function storedRemoteRpcPlugins(input4) {
+  const result = pluginGrants.safeParse(input4);
+  return result.success ? result.data : [];
+}
+var RemoteRpcCatalog = class {
+  constructor(ctx) {
+    this.ctx = ctx;
+  }
+  gatewayContext() {
+    const gateway = this.ctx.reflect._getImpl("typertGateway");
+    if (!gateway) throw new Error("Gateway unavailable");
+    return gateway.ctx;
+  }
+  ownerOf(endpoint) {
+    if (!isValidAdditionalRemoteRpcEndpoint(endpoint)) return;
+    try {
+      const ctx = this.gatewayContext();
+      const registry2 = ctx.get("typert");
+      const d = registry2.local.get(endpoint);
+      if (!d || d.mode !== void 0 || d.uplink !== void 0 || d.invocation.kind !== "direct" || endpoint !== `${d.namespace}/${d.method}` || RESERVED_REMOTE_RPC_NAMESPACES.has(d.service.toLowerCase())) return;
+      const name2 = d.id.split("#", 1)[0];
+      if (d.id !== `${name2}#${endpoint}` || !packageName.safeParse(name2).success) return;
+      const model = registry2.getPackage?.(name2, "host")?.model;
+      if (!model?.services.some((service) => service.key === d.service && service.members.some((member) => member.kind === "method" && member.name === (d.implementation ?? d.method)))) return;
+      const provider = ctx.reflect._getImpl(d.service);
+      if (!provider?.ctx.fiber) return;
+      const loader = ctx.get("loader");
+      const entryId = loader.locate(provider.ctx.fiber);
+      if (!entryId) return;
+      const { options } = loader.resolve(entryId);
+      if (options.name === name2 && !options.disabled) return name2;
+    } catch {
+      return;
+    }
+  }
+  list() {
+    try {
+      const registry2 = this.gatewayContext().get("typert");
+      const groups = /* @__PURE__ */ new Map();
+      for (const d of registry2.local.list()) {
+        const endpoint = `${d.namespace}/${d.method}`;
+        const name2 = this.ownerOf(endpoint);
+        if (!name2) continue;
+        const endpoints = groups.get(name2) ?? [];
+        endpoints.push(endpoint);
+        groups.set(name2, endpoints);
+      }
+      return [...groups].map(([packageName2, endpoints]) => ({ packageName: packageName2, endpoints: endpoints.sort() })).sort((a, b) => a.packageName.localeCompare(b.packageName));
+    } catch {
+      return [];
+    }
+  }
+};
+var RemoteRpcPolicy = class {
+  constructor(manual, grants = [], catalog) {
+    this.catalog = catalog;
+    for (const endpoint of manual) this.owners.set(endpoint, null);
+    for (const grant of grants) {
+      for (const endpoint of grant.endpoints) this.owners.set(endpoint, grant.packageName);
+    }
+  }
+  owners = /* @__PURE__ */ new Map();
+  get size() {
+    return this.owners.size;
+  }
+  has(endpoint) {
+    const owner = this.owners.get(endpoint);
+    return owner === null || owner !== void 0 && this.catalog?.ownerOf(endpoint) === owner;
+  }
+};
+
 // packages/plugin/src/config.ts
 var DEFAULT_REMOTE_SERVER_URL = "https://dsh.r2049.cn";
 var DEFAULT_DETACHED_APPROVAL_GRACE_SEC = 300;
@@ -75880,6 +76137,8 @@ var entryConfigSchema = Schema.object({
   role: Schema.union(["host", "client", "both"]),
   serverUrl: Schema.string(),
   httpServerAllowlist: Schema.array(Schema.string()),
+  remoteRpcPluginGrants: Schema.transform(Schema.any(), storedRemoteRpcPlugins, true),
+  remoteRpcAllowlist: Schema.transform(Schema.any(), storedRemoteRpcAllowlist, true),
   deviceName: Schema.string(),
   terminal: Schema.object({ enabled: Schema.boolean() }),
   hive: Schema.object({ enabled: Schema.boolean() }),
@@ -75931,6 +76190,8 @@ var configSchema = external_exports.object({
   role: external_exports.enum(["host", "client", "both"]).optional(),
   serverUrl: external_exports.string().url().optional(),
   httpServerAllowlist: external_exports.array(external_exports.string().trim().min(1).max(128)).max(64).optional(),
+  remoteRpcPluginGrants: external_exports.unknown().transform(storedRemoteRpcPlugins).optional(),
+  remoteRpcAllowlist: external_exports.array(external_exports.string().trim().min(1).max(128)).max(64).optional(),
   deviceName: external_exports.string().trim().min(1).max(80).optional(),
   terminal: external_exports.object({ enabled: external_exports.boolean().optional() }).strict().optional(),
   hive: external_exports.object({ enabled: external_exports.boolean().optional() }).strict().optional(),
@@ -75970,6 +76231,10 @@ function resolveConfig(input4 = {}, env = process.env) {
   const httpServerAllowlist = normalizeHttpServerAllowlist(
     parsed.httpServerAllowlist ?? parseHttpServerAllowlistEnv(env.DSH_REMOTE_HTTP_SERVER_ALLOWLIST)
   );
+  const remoteRpcAllowlist = normalizeRemoteRpcAllowlist(parsed.remoteRpcAllowlist);
+  const grants = parsed.remoteRpcPluginGrants ?? [];
+  const granted = grants.flatMap((grant) => grant.endpoints);
+  const remoteRpcPluginGrants = granted.length + remoteRpcAllowlist.length <= MAX_ADDITIONAL_REMOTE_RPC_ENDPOINTS && granted.every((endpoint) => !remoteRpcAllowlist.includes(endpoint)) ? grants : [];
   const serverUrl = configuredServerUrl === void 0 ? void 0 : normalizeServerUrl(configuredServerUrl, httpServerAllowlist);
   const initialDelayMs = reconnect.initialDelayMs ?? 4e3;
   const maxDelayMs = reconnect.maxDelayMs ?? 3e4;
@@ -75981,6 +76246,8 @@ function resolveConfig(input4 = {}, env = process.env) {
     role: parsed.role ?? "host",
     ...serverUrl === void 0 ? {} : { serverUrl },
     httpServerAllowlist,
+    remoteRpcAllowlist,
+    remoteRpcPluginGrants,
     deviceName: parsed.deviceName ?? env.DSH_REMOTE_DEVICE_NAME ?? hostname3(),
     hostControl: { enabled: parsed.hostControl?.enabled ?? true },
     terminal: { enabled: parsed.terminal?.enabled ?? (env.DSH_REMOTE_TERMINAL_ENABLED === void 0 || env.DSH_REMOTE_TERMINAL_ENABLED === "true") },
@@ -76166,6 +76433,8 @@ var HostServerApi = class {
   credentials;
   credentialsPromise;
   credentialsEpoch = 0;
+  // A failed unlink must not put a rejected route back in the next dial.
+  bypassHostGatewayCache = false;
   harnessVersion;
   lifetime = new AbortController();
   bindIdentity(identity3) {
@@ -76259,6 +76528,10 @@ var HostServerApi = class {
     const stored = await this.store.load(this.baseUrl, this.requireIdentity().deviceId);
     return stored !== void 0 && stored.refreshTokenExpiresAt > Date.now();
   }
+  /** Revision of the local credential slot; changes when another process saves credentials. */
+  async storedAuthorizationRevision() {
+    return await this.store.authorizationGeneration();
+  }
   async requireCurrentAuthorization(expected) {
     const current = await this.store.load(this.baseUrl, expected.deviceId);
     if (this.identity?.deviceId !== expected.deviceId || !sameCredentialSnapshot(current, expected)) {
@@ -76303,24 +76576,7 @@ var HostServerApi = class {
     this.bindIdentity(identity3);
     const epoch = this.credentialsEpoch;
     const generation = await this.store.authorizationGeneration();
-    const account = email3.trim();
-    if (verification === void 0 && (account.length === 0 || password.length === 0)) {
-      throw new ServerApiError("INVALID_MESSAGE", "Email and password are required.", false);
-    }
-    if (verification !== void 0 && verification.serverUrl !== this.baseUrl) {
-      throw new ServerApiError("TWO_FACTOR_EXPIRED", "The Server changed. Sign in again.", false);
-    }
-    const response = await this.publicRequest(verification === void 0 ? "/api/v1/auth/login" : "/api/v1/auth/2fa/verify", {
-      method: "POST",
-      body: JSON.stringify(verification === void 0 ? { email: account, password } : { challenge: verification.challenge, code: verification.code })
-    });
-    if (verification === void 0 && isAccountRecord(response) && response.twoFactorRequired === true) {
-      if (typeof response.challenge !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(response.challenge)) {
-        throw new ServerApiError("INVALID_MESSAGE", "The Server returned an invalid two-factor challenge.", false);
-      }
-      throw new AccountTwoFactorRequired(response.challenge, this.baseUrl);
-    }
-    const login2 = validateWebLogin(response);
+    const login2 = await this.accountLogin(email3, password, verification);
     const authorization = {
       accountToken: login2.token,
       account: login2.account,
@@ -76339,6 +76595,90 @@ var HostServerApi = class {
       expiresAt: login2.expiresAt,
       isAdmin: login2.isAdmin
     };
+  }
+  /**
+   * Renew device credentials for the exact existing identity without enrolling
+   * a new device or rotating local keys. Unsupported Servers fail closed with
+   * REAUTHORIZE_UNSUPPORTED instead of falling back to registration.
+   */
+  async reauthorizeWithAccount(identity3, email3, password, verification, snapshot2) {
+    this.bindIdentity(identity3);
+    const epoch = this.credentialsEpoch;
+    const generation = snapshot2 === void 0 ? await this.store.authorizationGeneration() : snapshot2.generation;
+    const login2 = await this.accountLogin(email3, password, verification);
+    await this.reauthorizeAndSave(identity3, epoch, generation, login2.token, {
+      authorizationMethod: "account",
+      account: login2.account
+    });
+    return {
+      method: "account",
+      account: login2.account,
+      expiresAt: login2.expiresAt,
+      isAdmin: login2.isAdmin
+    };
+  }
+  async accountLogin(email3, password, verification) {
+    const account = email3.trim();
+    if (verification === void 0 && (account.length === 0 || password.length === 0)) {
+      throw new ServerApiError("INVALID_MESSAGE", "Email and password are required.", false);
+    }
+    if (verification !== void 0 && verification.serverUrl !== this.baseUrl) {
+      throw new ServerApiError("TWO_FACTOR_EXPIRED", "The Server changed. Sign in again.", false);
+    }
+    const response = await this.publicRequest(verification === void 0 ? "/api/v1/auth/login" : "/api/v1/auth/2fa/verify", {
+      method: "POST",
+      body: JSON.stringify(verification === void 0 ? { email: account, password } : { challenge: verification.challenge, code: verification.code })
+    });
+    if (verification === void 0 && isAccountRecord(response) && response.twoFactorRequired === true) {
+      if (typeof response.challenge !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(response.challenge)) {
+        throw new ServerApiError("INVALID_MESSAGE", "The Server returned an invalid two-factor challenge.", false);
+      }
+      throw new AccountTwoFactorRequired(response.challenge, this.baseUrl);
+    }
+    return validateWebLogin(response);
+  }
+  async reauthorizeAndSave(identity3, epoch, generation, accountToken, authorization) {
+    await this.withRefreshLock(async () => {
+      this.assertCredentialsEpoch(epoch);
+      await this.store.requireIdentity(identity3.deviceId);
+      await this.store.requireGeneration(generation);
+      const stored = await this.store.load(this.baseUrl, identity3.deviceId);
+      if (stored?.pairingRestricted || stored?.inboundOnly || await this.store.pairingHostOnly()) {
+        throw new ServerApiError("DEVICE_SCOPE_REQUIRED", "A restricted device must use its pairing flow.", false);
+      }
+      this.assertCredentialsEpoch(epoch);
+      const tokens = await this.reauthorizeRequest(identity3, accountToken);
+      await this.saveEnrollmentWhileLocked(epoch, {
+        serverUrl: this.baseUrl,
+        deviceId: identity3.deviceId,
+        ...authorization,
+        ...validateTokens(tokens)
+      });
+    });
+  }
+  async reauthorizeRequest(identity3, accountToken) {
+    try {
+      return await this.publicRequest("/api/v1/devices/reauthorize", {
+        method: "POST",
+        redirect: "error",
+        body: JSON.stringify({
+          v: 1,
+          device: this.deviceDescriptor(identity3)
+        })
+      }, accountToken);
+    } catch (error62) {
+      if (error62 instanceof ServerApiError && error62.status === 404 && (error62.code !== "DEVICE_NOT_FOUND" || error62.reason === "invalid_json" || error62.reason === "invalid_error_envelope")) {
+        throw new ServerApiError(
+          "REAUTHORIZE_UNSUPPORTED",
+          "This Server does not support reauthorizing an existing device. No new device was enrolled.",
+          false,
+          404,
+          void 0,
+          error62.reason
+        );
+      }
+      throw error62;
+    }
   }
   async oauthProviders() {
     let body;
@@ -76401,6 +76741,42 @@ var HostServerApi = class {
     this.bindIdentity(identity3);
     const epoch = this.credentialsEpoch;
     const generation = await this.store.authorizationGeneration();
+    const result = await this.oauthQrAccount(qrId);
+    if (result.status !== "complete") return { status: result.status };
+    const authorization = {
+      accountToken: result.accountToken,
+      account: result.account,
+      authorizationMethod: "account"
+    };
+    try {
+      await this.register(identity3, authorization, epoch, generation);
+    } catch (error62) {
+      if (!(error62 instanceof ServerApiError) || error62.code !== "DEVICE_REVOKED" || recoverIdentity === void 0) throw error62;
+      const replacement = await this.recoverRevokedIdentity(recoverIdentity, epoch, generation);
+      await this.register(replacement.identity, authorization, replacement.epoch, replacement.generation);
+    }
+    return {
+      status: "complete",
+      authorization: { method: "account", account: result.account, isAdmin: result.isAdmin }
+    };
+  }
+  /** QR account sign-in that only renews the exact existing identity (no enrollment or key rotation). */
+  async reauthorizeWithOAuthQr(identity3, qrId, snapshot2) {
+    this.bindIdentity(identity3);
+    const epoch = this.credentialsEpoch;
+    const generation = snapshot2 === void 0 ? await this.store.authorizationGeneration() : snapshot2.generation;
+    const result = await this.oauthQrAccount(qrId);
+    if (result.status !== "complete") return { status: result.status };
+    await this.reauthorizeAndSave(identity3, epoch, generation, result.accountToken, {
+      authorizationMethod: "account",
+      account: result.account
+    });
+    return {
+      status: "complete",
+      authorization: { method: "account", account: result.account, isAdmin: result.isAdmin }
+    };
+  }
+  async oauthQrAccount(qrId) {
     const value = requireRecord(await this.publicRequest(
       `/api/v1/auth/oauth/qr/${encodeURIComponent(qrId)}`,
       { method: "GET" }
@@ -76417,22 +76793,7 @@ var HostServerApi = class {
     if (typeof account.account !== "string" || account.account.length === 0 || typeof account.isAdmin !== "boolean") {
       throw new ServerApiError("INVALID_MESSAGE", "The Server returned an invalid account profile.", false);
     }
-    const authorization = {
-      accountToken: value.token,
-      account: account.account,
-      authorizationMethod: "account"
-    };
-    try {
-      await this.register(identity3, authorization, epoch, generation);
-    } catch (error62) {
-      if (!(error62 instanceof ServerApiError) || error62.code !== "DEVICE_REVOKED" || recoverIdentity === void 0) throw error62;
-      const replacement = await this.recoverRevokedIdentity(recoverIdentity, epoch, generation);
-      await this.register(replacement.identity, authorization, replacement.epoch, replacement.generation);
-    }
-    return {
-      status: "complete",
-      authorization: { method: "account", account: account.account, isAdmin: account.isAdmin }
-    };
+    return { status: "complete", accountToken: value.token, account: account.account, isAdmin: account.isAdmin };
   }
   async authorizeHostWithCode(identity3, code, options) {
     if (this.role !== "host") {
@@ -76606,13 +76967,19 @@ var HostServerApi = class {
   }
   async discoverHostGateway(identity3) {
     this.bindIdentity(identity3);
-    const cached2 = await this.store.cachedGateway(this.baseUrl, identity3.deviceId);
-    if (cached2) return cached2.origin === this.baseUrl ? void 0 : cached2.origin;
-    const route = await this.discoverGateway("/api/v1/routing/host");
-    if (route) {
-      await this.store.saveGateway(this.baseUrl, identity3.deviceId, route.lane, route.origin).catch(() => void 0);
+    if (!this.bypassHostGatewayCache) {
+      const cached2 = await this.store.cachedGateway(this.baseUrl, identity3.deviceId);
+      if (cached2) return { origin: cached2.origin, source: "cache" };
     }
-    return route?.origin === this.baseUrl ? void 0 : route?.origin;
+    const route = await this.discoverGateway("/api/v1/routing/host");
+    if (!route) return void 0;
+    try {
+      await this.store.saveGateway(this.baseUrl, identity3.deviceId, route.lane, route.origin);
+      this.bypassHostGatewayCache = false;
+    } catch {
+      this.bypassHostGatewayCache = true;
+    }
+    return { origin: route.origin, source: "discovery" };
   }
   async discoverGateway(path, signal) {
     let route;
@@ -76631,6 +76998,7 @@ var HostServerApi = class {
     return gateway;
   }
   forgetHostGateway() {
+    this.bypassHostGatewayCache = true;
     return this.store.forgetGateway();
   }
   async turnCredentials(connectionId, gatewayBaseUrl = this.baseUrl) {
@@ -76702,17 +77070,22 @@ var HostServerApi = class {
     return { identity: identity3, epoch: this.credentialsEpoch, generation: current };
   }
   async register(identity3, authorization, epoch, generation) {
-    this.assertCredentialsEpoch(epoch);
-    const tokens = await this.publicRequest("/api/v1/devices/register", {
-      method: "POST",
-      body: JSON.stringify({
-        v: 1,
-        device: this.deviceDescriptor(identity3)
-      })
-    }, authorization.accountToken);
-    await this.saveTokens(identity3, epoch, generation, validateTokens(tokens), {
-      authorizationMethod: authorization.authorizationMethod,
-      account: authorization.account
+    await this.withRefreshLock(async () => {
+      await this.store.requireGeneration(generation);
+      await this.store.requireIdentity(identity3.deviceId);
+      this.assertCredentialsEpoch(epoch);
+      const tokens = await this.publicRequest("/api/v1/devices/register", {
+        method: "POST",
+        body: JSON.stringify({ v: 1, device: this.deviceDescriptor(identity3) })
+      }, authorization.accountToken);
+      this.assertCredentialsEpoch(epoch);
+      await this.saveEnrollmentWhileLocked(epoch, {
+        serverUrl: this.baseUrl,
+        deviceId: identity3.deviceId,
+        authorizationMethod: authorization.authorizationMethod,
+        account: authorization.account,
+        ...validateTokens(tokens)
+      });
     });
   }
   deviceDescriptor(identity3) {
@@ -77909,6 +78282,7 @@ var RtcDataChannelTransport = class {
   onDiagnostic;
   channel;
   remoteCandidates = [];
+  overlayHosts = { local: false, remote: false };
   remoteDescriptionSet = false;
   opening = false;
   opened = false;
@@ -77956,6 +78330,8 @@ var RtcDataChannelTransport = class {
     this.pc.onicecandidate = (event2) => {
       if (event2.candidate !== null && !this.closed) {
         const candidate = summarizeIceCandidate(event2.candidate);
+        if (isOverlayHost(candidate))
+          this.overlayHosts.local = true;
         recordCandidate(this.localCandidateTelemetry, candidate);
         this.emitDiagnostic({ type: "local-candidate", candidate, diagnostics: this.diagnostics() });
         this.onSignal({ type: "ice", candidate: event2.candidate });
@@ -78191,6 +78567,8 @@ var RtcDataChannelTransport = class {
     }
     try {
       await this.pc.addIceCandidate(candidate);
+      if (isOverlayHost(summary3))
+        this.overlayHosts.remote = true;
       recordCandidate(this.remoteCandidateTelemetry, summary3);
       this.emitDiagnostic({ type: "remote-candidate", candidate: summary3, action: "added", diagnostics: this.diagnostics() });
     } catch {
@@ -78202,6 +78580,8 @@ var RtcDataChannelTransport = class {
     for (const candidate of buffered) {
       try {
         await this.pc.addIceCandidate(candidate);
+        if (isOverlayHost(summarizeIceCandidate(candidate)))
+          this.overlayHosts.remote = true;
       } catch {
       }
     }
@@ -78378,7 +78758,7 @@ var RtcDataChannelTransport = class {
       return {};
     this.candidatePairTelemetry = inspectCandidatePairs(stats);
     this.candidatePairsCollected = true;
-    return inspectSelectedPath(stats, onGlobalIpv6Pair);
+    return inspectPathWithCandidates(stats, onGlobalIpv6Pair, { ...this.overlayHosts });
   }
   handlePeerDiagnostic(event2) {
     if (event2.type === "local-candidate-filtered") {
@@ -78423,7 +78803,10 @@ var RtcConnectError = class extends Error {
     this.code = code;
   }
 };
-function inspectSelectedPath(stats, onGlobalIpv6Pair) {
+function isOverlayHost(candidate) {
+  return candidate.candidateType === "host" && candidate.addressScope === "cgnat";
+}
+function inspectPathWithCandidates(stats, onGlobalIpv6Pair, overlayHosts) {
   const candidates = /* @__PURE__ */ new Map();
   const candidatePairs = /* @__PURE__ */ new Map();
   const selectedPairs = [];
@@ -78433,6 +78816,12 @@ function inspectSelectedPath(stats, onGlobalIpv6Pair) {
     if (entry2.type === "local-candidate" || entry2.type === "remote-candidate") {
       if (typeof entry2.candidateType === "string" && entry2.id !== void 0) {
         candidates.set(String(entry2.id), entry2);
+        if (entry2.candidateType === "host" && summarizeAddress(candidateAddressValue(entry2)).addressScope === "cgnat") {
+          if (entry2.type === "local-candidate")
+            overlayHosts.local = true;
+          else
+            overlayHosts.remote = true;
+        }
       }
     } else if (entry2.type === "candidate-pair") {
       const pair = { ...entry2, id: entry2.id ?? reportId };
@@ -78475,7 +78864,7 @@ function inspectSelectedPath(stats, onGlobalIpv6Pair) {
     const relayUrl = localType === "relay" ? stringStat(local, "url") : void 0;
     if (local === void 0 && remote === void 0)
       continue;
-    const lan = isLanCandidatePair(localType, remoteType, localAddressScope, remoteAddressScope);
+    const lan = isLanCandidatePair(localType, remoteType, localAddressScope, remoteAddressScope, overlayHosts);
     selected ??= { transport: lan ? "lan" : "p2p", mode: lan ? "LAN" : "P2P" };
     const currentRoundTripTime = numberStat(pair, "currentRoundTripTime");
     return {
@@ -78614,7 +79003,7 @@ function candidateAddressValue(candidate) {
 function isGlobalIpv6(address2) {
   return /^[23][0-9a-f]{3}:/i.test(address2);
 }
-function isLanCandidatePair(localType, remoteType, localScope, remoteScope) {
+function isLanCandidatePair(localType, remoteType, localScope, remoteScope, overlayHosts) {
   if (localType === "host" && remoteType === "host") {
     return !isExplicitlyNonLanScope(localScope) && !isExplicitlyNonLanScope(remoteScope);
   }
@@ -78623,7 +79012,7 @@ function isLanCandidatePair(localType, remoteType, localScope, remoteScope) {
     return false;
   if (isLocalNetworkScope(localScope) && isLocalNetworkScope(remoteScope))
     return true;
-  return localType === "host" && isLocalNetworkScope(localScope) && remoteType === "prflx" && remoteScope === "unknown" || remoteType === "host" && isLocalNetworkScope(remoteScope) && localType === "prflx" && localScope === "unknown";
+  return localType === "host" && isLocalNetworkScope(localScope) && remoteType === "prflx" && remoteScope === "unknown" && !(localScope === "private" && overlayHosts.remote) || remoteType === "host" && isLocalNetworkScope(remoteScope) && localType === "prflx" && localScope === "unknown" && !(remoteScope === "private" && overlayHosts.local);
 }
 function isLocalNetworkScope(scope3) {
   return scope3 === "private" || scope3 === "link-local" || scope3 === "loopback";
@@ -79519,7 +79908,7 @@ var AdaptiveTransport = class extends BaseTransport {
   }
   controlLost(error62, diagnostic) {
     if (diagnostic.closeCode === 1013 && diagnostic.closeReason === "rediscover gateway") {
-      this.failConnection(error62, { ...diagnostic, rediscoverGateway: true });
+      this.failConnection(Object.assign(error62, { rediscoverGateway: true }), { ...diagnostic, rediscoverGateway: true });
       return;
     }
     const dataPlaneAlive = this.dataMode === "webrtc" ? this.rtc?.getStats().connected === true : this.dataReady && this.dataSocket?.readyState === WebSocket.OPEN || this.isUpgradedLegActive?.() === true;
@@ -81335,11 +81724,11 @@ function toolLabel(item) {
   return typeof item.type === "string" ? item.type : void 0;
 }
 function commandExecutionText(item) {
-  const command = toolLabel(item);
+  const command2 = toolLabel(item);
   const output2 = typeof item.aggregatedOutput === "string" ? item.aggregatedOutput : void 0;
-  if (command === void 0)
+  if (command2 === void 0)
     return output2 === void 0 ? void 0 : boundedText(output2);
-  return boundedText(output2 === void 0 || output2 === "" ? command : `${command}
+  return boundedText(output2 === void 0 || output2 === "" ? command2 : `${command2}
 
 ${output2}`);
 }
@@ -81766,6 +82155,7 @@ var AgentAcpClient = class {
       ...contextUsage ? { contextUsage } : {},
       ...running !== void 0 ? { running } : {},
       ...hasMore !== void 0 ? { hasMore } : {},
+      ...compactPageBoundary(result.compactOldestSeq, options?.beforeSeq),
       ...oldestSeq !== void 0 ? { oldestSeq } : {}
     };
   }
@@ -85461,46 +85851,46 @@ var AcpLiveProjection = class {
     if (kind === "tool_call" || kind === "tool_call_update") {
       const toolName = string4(update.title) ?? string4(update.toolName) ?? string4(update.name) ?? "tool";
       const status2 = string4(update.status);
-      const callId = string4(update.toolCallId) ?? string4(update.callId) ?? toolName;
+      const callId2 = string4(update.toolCallId) ?? string4(update.callId) ?? toolName;
       const terminal = status2 === "completed" || status2 === "failed";
       const termDelta = record5(record5(update._meta).terminal_output).data;
       if (this.context.backend === "pi") {
-        const call3 = follow.piToolCalls.get(callId) ?? { name: toolName };
+        const call3 = follow.piToolCalls.get(callId2) ?? { name: toolName };
         if (typeof update.title === "string") call3.name = update.title;
         if (update.rawInput != null) call3.input = update.rawInput;
         const titleArguments2 = commandTitleArguments(update);
         if (titleArguments2 !== "") call3.titleArguments = titleArguments2;
-        follow.piToolCalls.set(callId, call3);
+        follow.piToolCalls.set(callId2, call3);
         const output2 = piToolResult(update);
         if (typeof termDelta === "string") {
-          const buffered = follow.piToolOutputs.get(callId) ?? { text: "", overflow: false };
+          const buffered = follow.piToolOutputs.get(callId2) ?? { text: "", overflow: false };
           if (!buffered.overflow) {
             if (buffered.text.length + termDelta.length > 1048576) {
               buffered.text = "";
               buffered.overflow = true;
             } else buffered.text += termDelta;
           }
-          follow.piToolOutputs.set(callId, buffered);
+          follow.piToolOutputs.set(callId2, buffered);
         }
         if (!terminal && status2 !== "in_progress") return;
-        if (!follow.activeToolCalls.has(callId)) {
+        if (!follow.activeToolCalls.has(callId2)) {
           this.ensurePiStep(follow, false);
           this.finishPiAssistant(follow);
           follow.piAfterTools = true;
           this.pushEvent(follow, "tool/call", {
             turn: follow.turn,
             step: follow.piStep ?? 1,
-            callId,
-            toolCallId: callId,
+            callId: callId2,
+            toolCallId: callId2,
             name: call3.name,
             toolName: call3.name,
             arguments: toolCallArguments(call3, update),
             status: terminal ? status2 === "failed" ? "failed" : "finished" : "running"
           });
-          follow.activeToolCalls.add(callId);
+          follow.activeToolCalls.add(callId2);
         }
         if (terminal) {
-          const buffered = follow.piToolOutputs.get(callId);
+          const buffered = follow.piToolOutputs.get(callId2);
           const content = buffered ? [{
             type: "text",
             text: buffered.overflow ? "[Pi tool output exceeds the live preview limit; reload history to read the bounded persisted result.]" : buffered.text
@@ -85509,43 +85899,43 @@ var AcpLiveProjection = class {
             turn: follow.turn,
             step: follow.piStep ?? 1,
             message: {
-              id: `${callId}:result`,
+              id: `${callId2}:result`,
               role: "user",
               content: [{
                 type: "tool-result",
-                toolCallId: callId,
+                toolCallId: callId2,
                 content,
                 ...output2.isError ? { isError: true } : {}
               }],
-              source: { kind: "tool", callId }
+              source: { kind: "tool", callId: callId2 }
             }
           });
-          follow.piToolOutputs.delete(callId);
-          follow.piToolCalls.delete(callId);
-          follow.activeToolCalls.delete(callId);
+          follow.piToolOutputs.delete(callId2);
+          follow.piToolCalls.delete(callId2);
+          follow.activeToolCalls.delete(callId2);
         }
         if (session2 !== void 0) session2.updatedAt = Date.now();
         return;
       }
       if (typeof termDelta === "string") {
-        const buffered = follow.piToolOutputs.get(callId) ?? { text: "", overflow: false };
+        const buffered = follow.piToolOutputs.get(callId2) ?? { text: "", overflow: false };
         if (!buffered.overflow) {
           if (buffered.text.length + termDelta.length > 1048576) {
             buffered.text = "";
             buffered.overflow = true;
           } else buffered.text += termDelta;
         }
-        follow.piToolOutputs.set(callId, buffered);
+        follow.piToolOutputs.set(callId2, buffered);
       }
-      const existingCall = follow.piToolCalls.get(callId);
+      const existingCall = follow.piToolCalls.get(callId2);
       const call2 = existingCall ?? { name: toolName };
       if (typeof update.title === "string") call2.name = update.title;
       if (update.parameters !== void 0) call2.input = update.parameters;
       else if (update.rawInput != null) call2.input = update.rawInput;
       const titleArguments = commandTitleArguments(update);
       if (titleArguments !== "") call2.titleArguments = titleArguments;
-      follow.piToolCalls.set(callId, call2);
-      if (!follow.activeToolCalls.has(callId)) {
+      follow.piToolCalls.set(callId2, call2);
+      if (!follow.activeToolCalls.has(callId2)) {
         if (!terminal && kind === "tool_call_update" && status2 !== "in_progress" && status2 !== "pending") {
           if (session2 !== void 0) session2.updatedAt = Date.now();
           return;
@@ -85559,21 +85949,21 @@ var AcpLiveProjection = class {
         this.pushEvent(follow, "tool/call", {
           turn: follow.turn,
           step: 1,
-          callId,
+          callId: callId2,
           name: call2.name,
           arguments: toolCallArguments(call2, update),
-          toolCallId: callId,
+          toolCallId: callId2,
           toolName: call2.name,
           status: status2 === "completed" ? "finished" : status2 === "failed" ? "failed" : "running"
         });
-        if (!terminal) follow.activeToolCalls.add(callId);
+        if (!terminal) follow.activeToolCalls.add(callId2);
       } else if (!terminal) {
         if (session2 !== void 0) session2.updatedAt = Date.now();
         return;
       }
       if (terminal) {
         const output2 = piToolResult(update);
-        const buffered = follow.piToolOutputs.get(callId);
+        const buffered = follow.piToolOutputs.get(callId2);
         const content = output2.content.length > 0 ? output2.content : buffered !== void 0 ? [{
           type: "text",
           text: buffered.overflow ? "[Tool output exceeds the live preview limit; reload history to read the bounded persisted result.]" : buffered.text
@@ -85582,20 +85972,20 @@ var AcpLiveProjection = class {
           turn: follow.turn,
           step: 1,
           message: {
-            id: `${callId}:result`,
+            id: `${callId2}:result`,
             role: "user",
             content: [{
               type: "tool-result",
-              toolCallId: callId,
+              toolCallId: callId2,
               content,
               ...output2.isError ? { isError: true } : {}
             }],
-            source: { kind: "tool", callId }
+            source: { kind: "tool", callId: callId2 }
           }
         });
-        follow.piToolOutputs.delete(callId);
-        follow.piToolCalls.delete(callId);
-        follow.activeToolCalls.delete(callId);
+        follow.piToolOutputs.delete(callId2);
+        follow.piToolCalls.delete(callId2);
+        follow.activeToolCalls.delete(callId2);
       }
       if (session2 !== void 0) session2.updatedAt = Date.now();
       return;
@@ -87760,8 +88150,12 @@ async function connectPreferredTransport(create, signal) {
       });
       candidates.set(attempt, transport);
       let ready = false;
-      unsubscribes.push(transport.onClose(() => {
-        if (ready) race.failed(attempt);
+      unsubscribes.push(transport.onClose((error62) => {
+        if (finished || lifetime2.signal.aborted) return;
+        if (error62 && "rediscoverGateway" in error62 && error62.rediscoverGateway === true) {
+          fatal = error62;
+          lifetime2.abort();
+        } else if (ready) race.failed(attempt);
       }));
       void transport.connect().then(() => {
         if (finished || lifetime2.signal.aborted) return;
@@ -87777,7 +88171,7 @@ async function connectPreferredTransport(create, signal) {
       }).catch((error62) => {
         if (finished || lifetime2.signal.aborted) return;
         const candidateFailed = ["RTC_NEGOTIATION_FAILED", "TRANSPORT_SETUP_FAILED"].includes(error62?.code) || error62?.code === "TRANSPORT_CLOSED" && error62?.retryable === true;
-        if (!candidateFailed) {
+        if (error62?.rediscoverGateway === true || !candidateFailed) {
           fatal = error62;
           lifetime2.abort();
           return;
@@ -87796,6 +88190,7 @@ async function connectPreferredTransport(create, signal) {
   try {
     try {
       chosen = (await race.result).value;
+      if (fatal) throw fatal;
       signal?.throwIfAborted();
       if (!chosen.getStats().connected) throw new Error("Selected RTC closed");
       succeeded = true;
@@ -88072,7 +88467,7 @@ var ClientConnection = class {
       signal?.throwIfAborted();
       const credentials = await this.context.server.authenticate(identity3);
       signal?.throwIfAborted();
-      const rtcFactory = this.context.config.forceRelay ? void 0 : await this.context.rtcFactoryProvider({ routeTargets: [gatewayBaseUrl] }).catch(() => void 0);
+      const rtcFactory = this.context.config.forceRelay ? void 0 : await this.context.rtcFactoryProvider({ logger: this.context.logger, routeTargets: [gatewayBaseUrl] }).catch(() => void 0);
       if (!this.context.config.forceRelay && rtcFactory === void 0) {
         this.context.logger.warn("remote Harness WebRTC backend unavailable; using relay", {
           targetDeviceId: shortId(target3.deviceId)
@@ -91447,14 +91842,14 @@ var CodexLiveProjection = class {
     if (frame.method === "item/commandExecution/requestApproval" || frame.method === "item/fileChange/requestApproval") {
       const requestHandle = string4(params.requestHandle);
       if (requestHandle === void 0) return;
-      const command = commandText(params.command);
+      const command2 = commandText(params.command);
       this.context.pendingApprovals.set(requestHandle, { requestHandle, sessionId: follow.sessionId });
       this.context.emitApproval({
         eventId: requestHandle,
         agentId: follow.sessionId,
         request: {
           toolName: frame.method.includes("fileChange") ? "CodeX file change" : "CodeX command",
-          ...command === void 0 ? {} : { reason: command }
+          ...command2 === void 0 ? {} : { reason: command2 }
         }
       });
     }
@@ -92936,10 +93331,10 @@ function hasModelsNamespace(version3) {
   const alpha = /^alpha\.(\d+)(?:\.|$)/u.exec(prerelease)?.[1];
   return alpha !== void 0 && Number(alpha) >= 4;
 }
-async function readHarnessManifestVersion(manifestPath, packageName) {
+async function readHarnessManifestVersion(manifestPath, packageName2) {
   try {
     const manifest = JSON.parse(await readFile3(manifestPath, "utf8"));
-    if (manifest.name !== packageName) return void 0;
+    if (manifest.name !== packageName2) return void 0;
     return normalizeHarnessVersion(manifest.version);
   } catch {
     return void 0;
@@ -94821,9 +95216,9 @@ var ObservedState = class {
     }
     if (event2.type === "approval/asked" && id7) this.approvals.add(id7);
     if (event2.type === "approval/decided" && id7) this.approvals.delete(id7);
-    const callId = record9(record9(data2.message).source).callId ?? data2.callId ?? data2.id;
-    if (event2.type === "tool/call" && (data2.name ?? data2.toolName) === "ask_user_question" && typeof callId === "string") this.questions.add(callId);
-    if (event2.type === "tool/result" && typeof callId === "string") this.questions.delete(callId);
+    const callId2 = record9(record9(data2.message).source).callId ?? data2.callId ?? data2.id;
+    if (event2.type === "tool/call" && (data2.name ?? data2.toolName) === "ask_user_question" && typeof callId2 === "string") this.questions.add(callId2);
+    if (event2.type === "tool/result" && typeof callId2 === "string") this.questions.delete(callId2);
   }
   projection(key, value) {
     if (key === "inbox") this.queued = Array.isArray(record9(value)["next-turn"]) && record9(value)["next-turn"].length > 0;
@@ -95072,7 +95467,6 @@ var MOVED_UNARY_ENDPOINTS = /* @__PURE__ */ new Set([...remoteEndpoints.keys(), 
 
 // packages/plugin/src/typert-gateway-switch.ts
 var REMOTE_COMMAND_METHODS = ["execute", "list"];
-var LOCAL_ONLY_NAMESPACES = /* @__PURE__ */ new Set(["dynamicCordisRunner"]);
 var ALL_REMOTE_COMMANDS = { execute: true, list: true };
 var TypertGatewaySwitch = class {
   runtime;
@@ -95339,8 +95733,9 @@ import { networkInterfaces as networkInterfaces2 } from "node:os";
 
 // packages/plugin/src/native-rtc-helper.ts
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { delimiter, dirname as dirname4, join as join5 } from "node:path";
+import { readdirSync, realpathSync, statSync } from "node:fs";
+import { homedir as nodeHomeDir } from "node:os";
+import { delimiter, dirname as dirname4, isAbsolute as isAbsolutePath, join as join5 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 var externalNativeDisabled = false;
 function isExternalNativeRtcDisabled() {
@@ -95352,8 +95747,10 @@ function disableExternalNativeRtc() {
 }
 var cachedExternalFactory;
 var cachedExternalFactoryResolved = false;
-var cachedNodeBinary;
-var cachedNodeBinaryResolved = false;
+var probeFailure = "unusable";
+function externalNativeRtcFailureReason() {
+  return externalNativeDisabled ? "helper-crashed" : probeFailure;
+}
 async function loadExternalNativeRtcFactory() {
   if (externalNativeDisabled) return void 0;
   if (cachedExternalFactory !== void 0) return cachedExternalFactory;
@@ -95380,16 +95777,12 @@ function resolveNativeRtcRequireFrom(moduleUrl = import.meta.url) {
   }
 }
 function resolveExternalNodeBinaryForRtc() {
-  if (cachedNodeBinaryResolved) return cachedNodeBinary;
-  cachedNodeBinaryResolved = true;
   const requireFrom = resolveNativeRtcRequireFrom();
   for (const candidate of nodeBinaryCandidates()) {
     const result = probeExternalNode(candidate, requireFrom);
-    if (result === "usable") {
-      cachedNodeBinary = candidate;
-      return candidate;
-    }
-    if (result === "missing-package") return void 0;
+    if (result === "usable") return candidate;
+    if (result !== "unusable") probeFailure = result;
+    if (result === "missing-package") break;
   }
   return void 0;
 }
@@ -95397,44 +95790,56 @@ function isElectronRuntime() {
   const versions = process.versions;
   return typeof versions.electron === "string" || process.env.ELECTRON_RUN_AS_NODE === "1";
 }
-function nodeBinaryCandidates() {
-  const candidates = [];
+function* nodeBinaryCandidates() {
+  const candidates = /* @__PURE__ */ new Set();
   const add3 = (value) => {
-    if (value === void 0 || value.trim() === "") return;
-    if (!candidates.includes(value)) candidates.push(value);
+    if (value?.trim()) candidates.add(value);
   };
+  const node2 = process.platform === "win32" ? "node.exe" : "node";
   add3(process.env.DSH_REMOTE_NODE);
   if (!isElectronRuntime()) add3(process.execPath);
-  addBundledPrimaryRuntimeNode(candidates, process.env.DSH_PRIMARY_RUNTIME);
-  addBundledPrimaryRuntimeNode(candidates, process.env.DSH_BUNDLED_PRIMARY_RUNTIME);
+  for (const runtime of [process.env.DSH_PRIMARY_RUNTIME, process.env.DSH_BUNDLED_PRIMARY_RUNTIME]) {
+    if (runtime?.trim()) add3(join5(runtime, "dependencies", "node", "bin", node2));
+  }
   add3(process.env.NODE);
   add3(process.execPath);
-  for (const part of (process.env.PATH ?? "").split(delimiter)) add3(join5(part, process.platform === "win32" ? "node.exe" : "node"));
+  for (const part of (process.env.PATH ?? "").split(delimiter)) {
+    if (isAbsolutePath(part)) add3(join5(part, node2));
+  }
   add3("/opt/homebrew/bin/node");
   add3("/usr/local/bin/node");
   add3("/usr/bin/node");
-  add3(join5(process.env.HOME ?? "", ".volta", "bin", process.platform === "win32" ? "node.exe" : "node"));
-  add3(join5(process.env.HOME ?? "", ".asdf", "shims", process.platform === "win32" ? "node.exe" : "node"));
-  add3(join5(process.env.HOME ?? "", ".local", "bin", process.platform === "win32" ? "node.exe" : "node"));
-  for (const nvmNode of nvmNodeCandidates()) add3(nvmNode);
-  return candidates;
-}
-function addBundledPrimaryRuntimeNode(candidates, runtime) {
-  if (runtime === void 0 || runtime.trim() === "") return;
-  addCandidate(candidates, join5(runtime, "dependencies", "node", "bin", process.platform === "win32" ? "node.exe" : "node"));
-}
-function addCandidate(candidates, value) {
-  if (value === void 0 || value.trim() === "" || candidates.includes(value)) return;
-  candidates.push(value);
-}
-function nvmNodeCandidates() {
-  const root2 = join5(process.env.HOME ?? "", ".nvm", "versions", "node");
-  if (root2 === "" || !existsSync(root2)) return [];
-  try {
-    return readdirSync(root2).map((version3) => join5(root2, version3, "bin", process.platform === "win32" ? "node.exe" : "node")).sort((left, right) => right.localeCompare(left, "en", { numeric: true }));
-  } catch {
-    return [];
+  const home = nodeHomeDir();
+  add3(join5(home, ".volta", "bin", node2));
+  add3(join5(home, ".asdf", "shims", node2));
+  add3(join5(home, ".local", "bin", node2));
+  yield* candidates;
+  function* versions(root2, pattern2, ...suffix) {
+    let entries;
+    try {
+      entries = readdirSync(root2);
+    } catch {
+      return;
+    }
+    const matching = entries.filter((name2) => pattern2.test(name2));
+    for (const entry2 of matching.sort((a, b) => b.localeCompare(a, "en", { numeric: true }))) {
+      const candidate = join5(root2, entry2, ...suffix, "bin", node2);
+      if (candidates.has(candidate)) continue;
+      candidates.add(candidate);
+      yield candidate;
+    }
   }
+  const version3 = /^v?\d+\.\d+\.\d+$/;
+  const { NVM_DIR, FNM_DIR } = process.env;
+  if (NVM_DIR && isAbsolutePath(NVM_DIR)) yield* versions(join5(NVM_DIR, "versions", "node"), version3);
+  yield* versions(join5(home, ".nvm", "versions", "node"), version3);
+  if (process.platform !== "darwin") return;
+  for (const prefix of ["/opt/homebrew", "/usr/local"]) {
+    yield* versions(join5(prefix, "opt"), /^node@\d+$/);
+  }
+  if (FNM_DIR && isAbsolutePath(FNM_DIR)) yield* versions(join5(FNM_DIR, "node-versions"), version3, "installation");
+  yield* versions(join5(home, "Library", "Application Support", "fnm", "node-versions"), version3, "installation");
+  yield* versions(join5(home, ".local", "share", "fnm", "node-versions"), version3, "installation");
 }
 function probeExternalNode(candidate, requireFrom) {
   if (!isExecutableFile(candidate)) return "unusable";
@@ -95453,10 +95858,12 @@ function probeExternalNode(candidate, requireFrom) {
       "  else throw error;",
       "}",
       "if (resolved) {",
-      "  const wrtc = require('@roamhq/wrtc');",
-      "  const RTCPeerConnection = wrtc.RTCPeerConnection ?? wrtc.default?.RTCPeerConnection;",
-      "  if (typeof RTCPeerConnection !== 'function') throw new Error('missing-rtc');",
-      "  console.log(`node:${process.versions.node}`);",
+      "  try {",
+      "    const wrtc = require('@roamhq/wrtc');",
+      "    const RTCPeerConnection = wrtc.RTCPeerConnection ?? wrtc.default?.RTCPeerConnection;",
+      "    if (typeof RTCPeerConnection !== 'function') throw new Error('missing-rtc');",
+      "    console.log(`node:${process.versions.node}`);",
+      "  } catch { console.log('addon-load-failed'); }",
       "}"
     ].join("")
   ], {
@@ -95468,6 +95875,7 @@ function probeExternalNode(candidate, requireFrom) {
   });
   if (probe.status === 0 && probe.stdout.startsWith("node:")) return "usable";
   if (probe.status === 0 && probe.stdout.startsWith("missing-package:")) return "missing-package";
+  if (probe.status === 0 && probe.stdout.trim() === "addon-load-failed") return "addon-load-failed";
   return "unusable";
 }
 function isExecutableFile(candidate) {
@@ -95487,7 +95895,7 @@ var ExternalNativePeerConnection = class {
     this.onUnexpectedCrash = onUnexpectedCrash;
     this.child = spawn(this.nodeBinary, ["--input-type=module", "--eval", HELPER_SOURCE], {
       cwd: dirname4(this.requireFrom),
-      env: { ...process.env, DSH_REMOTE_RTC_HELPER_REQUIRE_FROM: this.requireFrom },
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", DSH_REMOTE_RTC_HELPER_REQUIRE_FROM: this.requireFrom },
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true
     });
@@ -95726,6 +96134,7 @@ var HELPER_SOURCE = String.raw`
 import { createRequire } from 'node:module'
 import { createInterface } from 'node:readline'
 
+if (process.versions.electron) throw new Error('electron-node')
 const require = createRequire(process.env.DSH_REMOTE_RTC_HELPER_REQUIRE_FROM || (process.cwd() + '/package.json'))
 const wrtc = require('@roamhq/wrtc')
 const RTCPeerConnection = wrtc.RTCPeerConnection ?? wrtc.default?.RTCPeerConnection
@@ -95927,13 +96336,25 @@ var cachedNativeFactory;
 async function loadNodeRtcFactory(options = {}) {
   const backend = process.env.DSH_REMOTE_WEBRTC_BACKEND?.trim().toLowerCase();
   const inProcess = backend === "native-inprocess" && !isElectronRuntime2();
-  const nativeFactory = backend === "werift" || shouldUseWeriftForLinuxLibc(process.platform, linuxGlibcVersion()) ? void 0 : inProcess ? await loadNativeRtcFactory().catch(() => void 0) : await loadExternalNativeRtcFactory().catch(() => void 0);
+  const useWerift = backend === "werift" || shouldUseWeriftForLinuxLibc(process.platform, linuxGlibcVersion());
+  const nativeFactory = useWerift ? void 0 : inProcess ? await loadNativeRtcFactory().catch(() => void 0) : await loadExternalNativeRtcFactory().catch(() => void 0);
   if (options.preferredHostIpv4Candidates === void 0 && options.routeTargets?.length && (process.platform === "win32" || options.interfaces !== void 0) && Object.keys(options.interfaces ?? networkInterfaces2()).some((name2) => HYPERV_SWITCH.test(name2))) {
     const preferredHostIpv4Candidates = await detectRouteHostIpv4Candidates(options.routeTargets, options.routeProbeTimeoutMs);
     options = { ...options, preferredHostIpv4Candidates };
   }
   const factory = nativeFactory === void 0 ? await loadWeriftFactory(options) : inProcess ? nativeFactory : wrapNativeRuntimeFallbackFactory(nativeFactory, options);
+  if (!useWerift && !inProcess && nativeFactory === void 0 && factory !== void 0) warnNativeFallback(options.logger);
   return factory === void 0 ? void 0 : wrapLocalCandidateFilterFactory(factory, options);
+}
+var warnedFallback = /* @__PURE__ */ new WeakSet();
+function warnNativeFallback(logger2) {
+  if (logger2 === void 0 || warnedFallback.has(logger2)) return;
+  warnedFallback.add(logger2);
+  logger2.warn("native WebRTC helper unavailable; falling back to werift", {
+    reason: externalNativeRtcFailureReason(),
+    platform: process.platform,
+    arch: process.arch
+  });
 }
 function shouldUseWeriftForLinuxLibc(platform3, glibcVersion) {
   return platform3 === "linux" && glibcVersion === void 0;
@@ -96076,6 +96497,7 @@ function wrapNativeRuntimeFallbackFactory(nativeFactory, options = {}, loadFallb
   const warmFallback = () => {
     pending ??= loadFallbackFactory().then((factory) => {
       resolved = factory;
+      if (factory !== void 0) warnNativeFallback(options.logger);
       return factory;
     });
     return pending;
@@ -96920,9 +97342,9 @@ import { join as join7 } from "node:path";
 // packages/plugin/src/pairing-contract.ts
 var pairingDeviceSchema = external_exports.object({
   deviceId: external_exports.string().min(1).max(128),
-  name: external_exports.string().max(128),
+  name: deviceNameSchema,
   role: external_exports.enum(["host", "client"]),
-  platform: external_exports.string().max(32),
+  platform: devicePlatformSchema,
   identityKey: external_exports.string().regex(/^[A-Za-z0-9_-]{43}$/),
   clientVersion: external_exports.string().nullable().optional(),
   harnessVersion: external_exports.string().nullable().optional()
@@ -96980,8 +97402,8 @@ var identitySchema = external_exports.object({
 }).strict();
 var trustedPeerSchema = external_exports.object({
   deviceId: external_exports.string().min(1),
-  name: external_exports.string().min(1).max(80),
-  platform: external_exports.string().min(1).max(40),
+  name: deviceNameSchema,
+  platform: devicePlatformSchema,
   publicKey: external_exports.string().min(1),
   fingerprint: external_exports.string().min(1),
   trustedAt: external_exports.number().int().nonnegative(),
@@ -97047,7 +97469,7 @@ var IdentityStore = class {
    * neither identity file exists yet.
    */
   async loadExisting() {
-    if (this.defaultOptions !== void 0) this.storageDirectory = await prepareDefaultIdentityDirectory(this.defaultOptions);
+    if (this.defaultOptions !== void 0) this.storageDirectory = await resolveExistingDefaultIdentityDirectory(this.defaultOptions);
     const devicePath = join6(this.directory, "device.json");
     const keyPath = join6(this.directory, "device.key");
     const [hasDevice, hasKey] = await Promise.all([exists2(devicePath), exists2(keyPath)]);
@@ -97173,11 +97595,11 @@ var IdentityStore = class {
   }
   async trustPeer(input4) {
     this.current();
-    const peer = {
+    const peer = trustedPeerSchema.parse({
       ...input4,
       fingerprint: fingerprint2(input4.publicKey),
       trustedAt: Date.now()
-    };
+    });
     this.peers.set(peer.deviceId, peer);
     await this.savePeers();
     return { ...peer };
@@ -97230,6 +97652,62 @@ async function prepareDefaultIdentityDirectory(options = {}) {
   if (options.directory !== void 0) return options.directory;
   return withDefaultStorageTransaction(options, prepareDefaultIdentityDirectoryLocked);
 }
+async function resolveExistingDefaultIdentityDirectory(options = {}) {
+  if (options.directory !== void 0) return options.directory;
+  const home = remoteStorageHome(options);
+  if ((options.env ?? process.env).DSH_REMOTE_STORAGE_HOME) {
+    await validateRemoteStorageHome(home, harnessHome(options));
+  }
+  const source = join6(home, "remote");
+  const target3 = join6(home, "ds-harness-remote");
+  const lockDirectory = join6(home, ".ds-harness-remote-migration");
+  const [old, current] = await Promise.all([
+    storageDirectoryStat(source),
+    storageDirectoryStat(target3)
+  ]);
+  const pin = await readLegacyRootPin(lockDirectory);
+  if (old !== void 0) {
+    if (current !== void 0) {
+      if (await isUnownedStorageRoot(source)) {
+        await assertOwnedRemoteStorage(target3);
+        return target3;
+      }
+      throw new IdentityInvalidError("Both Remote storage directories exist; stop all Harness instances and resolve them manually. No credentials were overwritten.", "STORAGE_CONFLICT");
+    }
+    await assertOwnedRemoteStorage(source, { isLegacyRoot: true });
+    if (pin !== void 0) {
+      if (pin.dev !== old.dev || pin.ino !== old.ino) {
+        throw new IdentityInvalidError("Legacy Remote storage changed after fallback; inspect it before reconnecting.", "STORAGE_CONFLICT");
+      }
+      return source;
+    }
+    return source;
+  }
+  if (pin !== void 0) {
+    if (current === void 0) {
+      throw new IdentityInvalidError("Pinned Remote storage is missing; no replacement identity was created.", "STORAGE_CONFLICT");
+    }
+    await assertOwnedRemoteStorage(target3);
+  }
+  return target3;
+}
+async function readLegacyRootPin(lockDirectory) {
+  const pinPath = join6(lockDirectory, "legacy-root.json");
+  const metadata = await lstat4(pinPath).catch((error62) => {
+    if (isNodeError(error62) && error62.code === "ENOENT") return void 0;
+    throw error62;
+  });
+  if (metadata === void 0) return void 0;
+  if (!metadata.isFile() || metadata.isSymbolicLink() || metadata.nlink !== 1 || metadata.size > 4096) {
+    throw new IdentityInvalidError("Remote storage fallback record is invalid; no credentials were changed.", "STORAGE_CONFLICT");
+  }
+  await assertPrivateMode(pinPath);
+  try {
+    return legacyRootPinSchema.parse(JSON.parse(await readFile4(pinPath, "utf8")));
+  } catch {
+    throw new IdentityInvalidError("Remote storage fallback record is invalid; no credentials were changed.", "STORAGE_CONFLICT");
+  }
+}
 async function withDefaultStorageTransaction(options, operation) {
   const home = remoteStorageHome(options);
   if ((options.env ?? process.env).DSH_REMOTE_STORAGE_HOME) {
@@ -97273,22 +97751,7 @@ async function prepareDefaultIdentityDirectoryLocked({ source, target: target3, 
   const old = await storageDirectoryStat(source);
   const current = await storageDirectoryStat(target3);
   const pinPath = join6(lockDirectory, "legacy-root.json");
-  const pinMetadata = await lstat4(pinPath).catch((error62) => {
-    if (isNodeError(error62) && error62.code === "ENOENT") return void 0;
-    throw error62;
-  });
-  let pin;
-  if (pinMetadata !== void 0) {
-    if (!pinMetadata.isFile() || pinMetadata.isSymbolicLink() || pinMetadata.nlink !== 1 || pinMetadata.size > 4096) {
-      throw new IdentityInvalidError("Remote storage fallback record is invalid; no credentials were changed.", "STORAGE_CONFLICT");
-    }
-    await assertPrivateMode(pinPath);
-    try {
-      pin = legacyRootPinSchema.parse(JSON.parse(await readFile4(pinPath, "utf8")));
-    } catch {
-      throw new IdentityInvalidError("Remote storage fallback record is invalid; no credentials were changed.", "STORAGE_CONFLICT");
-    }
-  }
+  const pin = await readLegacyRootPin(lockDirectory);
   if (old !== void 0) {
     if (current !== void 0) {
       if (await isUnownedStorageRoot(source)) {
@@ -102351,7 +102814,8 @@ function restoreLegacyBorrowedSources(messages, localHostId) {
 
 // packages/plugin/src/model-share/host.ts
 var MAX_BUFFERED_BYTES = 512 * 1024;
-var MAX_BUFFERED_CHUNKS = 512;
+var MAX_BUFFERED_CHUNKS = 4096;
+var MAX_DRAIN_CHUNKS = 512;
 var MAX_RETAINED_STREAMS = 32;
 var MAX_HOST_STAGED_IMAGE_BYTES = 64 * 1024 * 1024;
 var STREAM_IDLE_MS = 6e4;
@@ -102678,6 +103142,7 @@ var ModelShareHost = class {
         deviceId,
         route: { provider: route.provider, model: route.model },
         chunks: [],
+        chunkBytes: [],
         bufferedBytes: 0,
         abort,
         notify: [],
@@ -102800,11 +103265,13 @@ var ModelShareHost = class {
           const failure4 = { code: MODEL_SHARE_FAILURE_CODES.BUFFER_LIMIT, message: "The model response exceeded the buffering limit." };
           active2.abort.abort();
           active2.chunks.push({ type: "finish", reason: { kind: "error", failure: failure4 } });
+          active2.chunkBytes.push(0);
           active2.finished = { reason: "error", failure: failure4 };
           this.wake(active2);
           break;
         }
         active2.chunks.push(forwarded);
+        active2.chunkBytes.push(bytes);
         active2.bufferedBytes += bytes;
         this.wake(active2);
         if (forwarded.type === "finish") {
@@ -102853,10 +103320,13 @@ var ModelShareHost = class {
     if (active2.chunks.length === 0 && active2.finished === void 0 && (request2.waitMs ?? 0) > 0) {
       await this.waitForChunks(active2, request2.waitMs ?? 0);
     }
-    const chunks = active2.chunks.splice(0, active2.chunks.length);
-    active2.bufferedBytes = 0;
-    const finished = active2.finished;
-    if (finished !== void 0 && active2.chunks.length === 0) {
+    const chunks = active2.chunks.splice(0, MAX_DRAIN_CHUNKS);
+    const drainedBytes = active2.chunkBytes.splice(0, chunks.length);
+    let subtracted = 0;
+    for (const size2 of drainedBytes) subtracted += size2;
+    active2.bufferedBytes = active2.chunks.length === 0 ? 0 : Math.max(0, active2.bufferedBytes - subtracted);
+    const finished = active2.chunks.length === 0 ? active2.finished : void 0;
+    if (finished !== void 0) {
       this.release(active2.streamId, finished.reason);
     }
     return {
@@ -106194,6 +106664,22 @@ function remoteAcpCapabilities(features) {
 // packages/plugin/src/control-runtime.ts
 import { hostname as hostname4 } from "node:os";
 
+// packages/plugin/src/hive/settings.ts
+var hiveSelectionId = external_exports.string().regex(/^[a-zA-Z0-9_-]{8}$/);
+var hiveSelection = { node: hiveSelectionId, room: hiveSelectionId, revision: external_exports.number().int().nonnegative() };
+var hiveSeat = external_exports.string().min(1).max(64);
+var hiveChange = external_exports.discriminatedUnion("kind", [
+  external_exports.strictObject({ ...hiveSelection, kind: external_exports.literal("room") }),
+  external_exports.strictObject({ ...hiveSelection, kind: external_exports.literal("member"), seat: hiveSeat }),
+  external_exports.strictObject({
+    ...hiveSelection,
+    kind: external_exports.literal("mode"),
+    seat: hiveSeat,
+    previous: external_exports.string().max(64).nullable(),
+    mode: external_exports.string().min(1).max(64)
+  })
+]);
+
 // packages/plugin/src/control-stream.ts
 var STATUS_STREAM_SAMPLE_INTERVAL_MS = 1500;
 var STATUS_STREAM_HEARTBEAT_INTERVAL_MS = 15e3;
@@ -106371,7 +106857,7 @@ import { createHash as createHash6, randomUUID as randomUUID14 } from "node:cryp
 import { mkdir as mkdir5, readFile as readFile6, rename as rename4, rm as rm4, writeFile as writeFile4 } from "node:fs/promises";
 import { dirname as dirname6, join as join8 } from "node:path";
 var DEFAULT_NEGATIVE_PROBE_TTL_MS = 24 * 60 * 60 * 1e3;
-var PROTOTYPE_KEYS = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype"]);
+var PROTOTYPE_KEYS2 = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype"]);
 var FUTURE_CLOCK_SKEW_MS = 6e4;
 function isBinaryUnavailableCode(code) {
   return typeof code === "string" && /^[A-Z0-9][A-Z0-9_-]*_BINARY_UNAVAILABLE$/.test(code);
@@ -106432,7 +106918,7 @@ var BackendProbeCache = class _BackendProbeCache {
   }
   async getNegative(backendId2, fingerprint3) {
     await this.load();
-    if (PROTOTYPE_KEYS.has(backendId2) || !Object.hasOwn(this.data.entries, backendId2)) {
+    if (PROTOTYPE_KEYS2.has(backendId2) || !Object.hasOwn(this.data.entries, backendId2)) {
       return void 0;
     }
     const entry2 = this.data.entries[backendId2];
@@ -106445,7 +106931,7 @@ var BackendProbeCache = class _BackendProbeCache {
     return { code: entry2.code, cachedAt: entry2.cachedAt };
   }
   async recordNegative(backendId2, fingerprint3, code) {
-    if (!isBinaryUnavailableCode(code) || PROTOTYPE_KEYS.has(backendId2)) return;
+    if (!isBinaryUnavailableCode(code) || PROTOTYPE_KEYS2.has(backendId2)) return;
     await this.load();
     this.data.entries[backendId2] = {
       fingerprint: fingerprint3,
@@ -106455,7 +106941,7 @@ var BackendProbeCache = class _BackendProbeCache {
     await this.persist();
   }
   async clear(backendId2) {
-    if (PROTOTYPE_KEYS.has(backendId2)) return;
+    if (PROTOTYPE_KEYS2.has(backendId2)) return;
     await this.load();
     if (!Object.hasOwn(this.data.entries, backendId2)) return;
     delete this.data.entries[backendId2];
@@ -106484,7 +106970,7 @@ function normalizeCache(value) {
   const entries = emptyEntries();
   if (isRecord13(value.entries)) {
     for (const [key, raw] of Object.entries(value.entries)) {
-      if (PROTOTYPE_KEYS.has(key) || !isRecord13(raw)) continue;
+      if (PROTOTYPE_KEYS2.has(key) || !isRecord13(raw)) continue;
       if (typeof raw.fingerprint === "string" && raw.fingerprint.length > 0 && typeof raw.code === "string" && isBinaryUnavailableCode(raw.code) && typeof raw.cachedAt === "number" && Number.isFinite(raw.cachedAt)) {
         entries[key] = {
           fingerprint: raw.fingerprint,
@@ -106502,7 +106988,7 @@ function isRecord13(value) {
 
 // packages/plugin/src/acp/backend-installer.ts
 import { execFile as execFile3, execFileSync as execFileSync2 } from "node:child_process";
-import { existsSync as existsSync2, constants as constants2, accessSync, statSync as statSync2 } from "node:fs";
+import { existsSync, constants as constants2, accessSync, statSync as statSync2 } from "node:fs";
 import { access, stat as stat5 } from "node:fs/promises";
 import { homedir as homedir3 } from "node:os";
 import { dirname as dirname7, join as join9, posix as posix2, win32 as win323 } from "node:path";
@@ -106563,10 +107049,10 @@ async function selectWindowsExecutableAsync(lines, checkExecutable = defaultIsFi
   matches.sort((left, right) => windowsExecutableRank(left) - windowsExecutableRank(right));
   return matches[0];
 }
-async function lookupWindowsPathExecutableAsync(command, checkExecutable = defaultIsFileAsync, signal) {
+async function lookupWindowsPathExecutableAsync(command2, checkExecutable = defaultIsFileAsync, signal) {
   signal?.throwIfAborted();
   try {
-    const { stdout } = await execFileAsync("where", [command], {
+    const { stdout } = await execFileAsync("where", [command2], {
       encoding: "utf8",
       timeout: 5e3,
       windowsHide: true,
@@ -106647,17 +107133,17 @@ async function resolveNpmCmdShimAsync(cmdPath, hooks = {}) {
     ...isElectron ? { envPatch: { ELECTRON_RUN_AS_NODE: "1" } } : {}
   };
 }
-async function resolveSpawnTargetAsync(command, args, options, hooks = {}) {
+async function resolveSpawnTargetAsync(command2, args, options, hooks = {}) {
   hooks.signal?.throwIfAborted();
-  assertSafeCommandArgument(command);
+  assertSafeCommandArgument(command2);
   for (const arg of args) assertSafeCommandArgument(arg);
   const platform3 = hooks.platform ?? process.platform;
   const baseOptions = { ...options, windowsHide: true };
   if (platform3 !== "win32") {
-    return { file: command, args: [...args], options: baseOptions };
+    return { file: command2, args: [...args], options: baseOptions };
   }
   const isFile = hooks.isFile ?? defaultIsFileAsync;
-  const resolvedCommand = await resolveWindowsCommandAsync(command, isFile, hooks.lookupPath, hooks.signal);
+  const resolvedCommand = await resolveWindowsCommandAsync(command2, isFile, hooks.lookupPath, hooks.signal);
   hooks.signal?.throwIfAborted();
   if (!isWindowsBatchFile(resolvedCommand)) {
     return { file: resolvedCommand, args: [...args], options: baseOptions };
@@ -106674,18 +107160,18 @@ async function resolveSpawnTargetAsync(command, args, options, hooks = {}) {
   }
   return buildBatchFallbackTarget(resolvedCommand, args, options, baseOptions, hooks);
 }
-async function spawnCommandAsync(command, args, options = {}, hooks = {}) {
+async function spawnCommandAsync(command2, args, options = {}, hooks = {}) {
   const signal = hooks.signal ?? options.signal;
   signal?.throwIfAborted();
   const resolvedHooks = signal ? { ...hooks, signal } : hooks;
-  const target3 = await resolveSpawnTargetAsync(command, args, options, resolvedHooks);
+  const target3 = await resolveSpawnTargetAsync(command2, args, options, resolvedHooks);
   signal?.throwIfAborted();
   return spawn2(target3.file, target3.args, target3.options);
 }
-async function execFileCommand(command, args, options = {}) {
+async function execFileCommand(command2, args, options = {}) {
   options.signal?.throwIfAborted();
   const target3 = await resolveSpawnTargetAsync(
-    command,
+    command2,
     args,
     options,
     options.signal ? { signal: options.signal } : {}
@@ -106720,25 +107206,25 @@ function parseNpmCmdShimTarget(cmdPath, content) {
   if (relativeTarget.includes("%")) return void 0;
   return win322.resolve(win322.dirname(cmdPath), relativeTarget);
 }
-async function resolveWindowsCommandAsync(command, isFile, lookupPath, signal) {
+async function resolveWindowsCommandAsync(command2, isFile, lookupPath, signal) {
   signal?.throwIfAborted();
-  if (isWindowsExecutablePath(command)) return command;
-  const hasPathSeparator2 = command.includes("\\") || command.includes("/");
+  if (isWindowsExecutablePath(command2)) return command2;
+  const hasPathSeparator2 = command2.includes("\\") || command2.includes("/");
   if (!hasPathSeparator2) {
-    const resolved = lookupPath ? await lookupPath(command, signal) : await lookupWindowsPathExecutableAsync(command, (candidate) => isFile(candidate), signal);
+    const resolved = lookupPath ? await lookupPath(command2, signal) : await lookupWindowsPathExecutableAsync(command2, (candidate) => isFile(candidate), signal);
     signal?.throwIfAborted();
-    return resolved ?? command;
+    return resolved ?? command2;
   }
   for (const ext of WINDOWS_EXECUTABLE_EXTENSIONS) {
     signal?.throwIfAborted();
-    const candidate = `${command}${ext}`;
+    const candidate = `${command2}${ext}`;
     if (await isFile(candidate)) {
       signal?.throwIfAborted();
       return candidate;
     }
   }
   signal?.throwIfAborted();
-  return command;
+  return command2;
 }
 function hasUnexpectedSetStatement(content) {
   for (const rawLine of content.split(/\r?\n/)) {
@@ -107059,10 +107545,10 @@ var DEFAULT_BACKEND_COMMANDS = {
   kimi: "kimi",
   copilot: "copilot"
 };
-async function lookupSystemPathAsync(command, platform3 = process.platform, checkExecutable = (candidate) => defaultCheckExecutableAsync(candidate, platform3)) {
+async function lookupSystemPathAsync(command2, platform3 = process.platform, checkExecutable = (candidate) => defaultCheckExecutableAsync(candidate, platform3)) {
   try {
     const probe = platform3 === "win32" ? "where" : "which";
-    const { stdout } = await execFileAsync2(probe, [command], {
+    const { stdout } = await execFileAsync2(probe, [command2], {
       encoding: "utf8",
       timeout: 5e3,
       windowsHide: true
@@ -107096,10 +107582,10 @@ async function findExistingBinaryAsync(id7, options = {}) {
   }
   return void 0;
 }
-async function isCommandResolvableAsync(command, options = {}) {
+async function isCommandResolvableAsync(command2, options = {}) {
   const platform3 = options.platform ?? process.platform;
   const check2 = options.checkExecutable ?? ((path) => defaultCheckExecutableAsync(path, platform3));
-  const trimmed = command.trim();
+  const trimmed = command2.trim();
   if (trimmed.length === 0) return false;
   if (!trimmed.includes("/") && !trimmed.includes("\\")) {
     return await lookupSystemPathAsync(trimmed, platform3, check2) !== void 0;
@@ -107115,8 +107601,8 @@ async function isCommandResolvableAsync(command, options = {}) {
   return false;
 }
 async function isAnyCommandResolvableAsync(commands, options = {}) {
-  for (const command of commands) {
-    if (await isCommandResolvableAsync(command, options)) return true;
+  for (const command2 of commands) {
+    if (await isCommandResolvableAsync(command2, options)) return true;
   }
   return false;
 }
@@ -107653,8 +108139,8 @@ function harnessApprovalItemId(eventId) {
 function harnessQuestionItemId(eventId) {
   return truncateId(`harness:question:${eventId}`, 256);
 }
-function harnessProjectedQuestionItemId(sessionId, callId) {
-  return truncateId(`harness:question:${sessionId}:${callId}`, 256);
+function harnessProjectedQuestionItemId(sessionId, callId2) {
+  return truncateId(`harness:question:${sessionId}:${callId2}`, 256);
 }
 function botApprovalItemId(approvalId) {
   return truncateId(`ds-bot:approval:${approvalId}`, 256);
@@ -109044,9 +109530,9 @@ var HarnessObserver = class {
   handleHarnessQuestionWaterfall(eventId, sessionId, request2) {
     const summary3 = extractHarnessQuestionSummary(request2);
     const wait = isRecord15(request2.wait) ? request2.wait : void 0;
-    const callId = typeof wait?.callId === "string" && wait.callId.length > 0 ? wait.callId : void 0;
-    const itemId = callId === void 0 ? harnessQuestionItemId(eventId) : harnessProjectedQuestionItemId(sessionId, callId);
-    if (callId !== void 0) {
+    const callId2 = typeof wait?.callId === "string" && wait.callId.length > 0 ? wait.callId : void 0;
+    const itemId = callId2 === void 0 ? harnessQuestionItemId(eventId) : harnessProjectedQuestionItemId(sessionId, callId2);
+    if (callId2 !== void 0) {
       setBoundedLru(this.harnessQuestionEventToItemId, eventId, itemId, MAX_SESSION_METADATA_ENTRIES);
     }
     this.host.onInteractionPending({
@@ -110577,7 +111063,7 @@ var CodexApprovalTurnCoordinator = class {
 };
 
 // packages/plugin/src/codex/binary-discovery.ts
-import { accessSync as accessSync2, constants as constants3, existsSync as existsSync3, readdirSync as readdirSync2, readFileSync, statSync as statSync3 } from "node:fs";
+import { accessSync as accessSync2, constants as constants3, existsSync as existsSync2, readdirSync as readdirSync2, readFileSync, statSync as statSync3 } from "node:fs";
 import { access as access2, readdir as readdir3, readFile as readFile8, stat as stat6 } from "node:fs/promises";
 import { homedir as homedir4 } from "node:os";
 import { isAbsolute as isAbsolute5, join as join10 } from "node:path";
@@ -110616,7 +111102,40 @@ async function macOSCodexBinaryCandidatesAsync(userHome) {
     "codex"
   ])];
 }
+var WINDOWS_STORE_PROBE_CACHE_MS = 3e4;
+var windowsStoreCodexBinaryFlight;
+var windowsStoreCodexRootCache;
+async function windowsStoreCodexBinaryAt(root2) {
+  if (root2 === void 0) return void 0;
+  const binary = join10(root2, "app", "resources", "codex.exe");
+  try {
+    return (await stat6(binary)).isFile() ? binary : void 0;
+  } catch {
+    return void 0;
+  }
+}
 async function windowsStoreCodexBinary() {
+  const key = `${process.env.SystemRoot ?? ""}\0${process.env.LOCALAPPDATA ?? ""}`;
+  if (windowsStoreCodexBinaryFlight?.key === key) return windowsStoreCodexBinaryFlight.promise;
+  const cached2 = windowsStoreCodexRootCache;
+  if (cached2 !== void 0 && cached2.key === key && cached2.expiresAt > Date.now()) {
+    return windowsStoreCodexBinaryAt(cached2.root);
+  }
+  const flight = probeWindowsStoreCodexRoot().then(async (root2) => {
+    const binary = await windowsStoreCodexBinaryAt(root2);
+    if (root2 !== void 0 && binary !== void 0 && windowsStoreCodexBinaryFlight?.promise === flight) {
+      windowsStoreCodexRootCache = { key, root: root2, expiresAt: Date.now() + WINDOWS_STORE_PROBE_CACHE_MS };
+    }
+    return binary;
+  });
+  windowsStoreCodexBinaryFlight = { key, promise: flight };
+  const settle2 = () => {
+    if (windowsStoreCodexBinaryFlight?.promise === flight) windowsStoreCodexBinaryFlight = void 0;
+  };
+  void flight.then(settle2, settle2);
+  return flight;
+}
+async function probeWindowsStoreCodexRoot() {
   const systemRoot = process.env.SystemRoot;
   if (!systemRoot || !isAbsolute5(systemRoot)) return void 0;
   const powershell = join10(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
@@ -110628,9 +111147,7 @@ async function windowsStoreCodexBinary() {
       "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); (Get-AppxPackage -Name OpenAI.Codex | Sort-Object Version -Descending | Select-Object -First 1).InstallLocation"
     ], { windowsHide: true, timeout: 4e3, maxBuffer: 16384 });
     const root2 = stdout.trim();
-    if (!isAbsolute5(root2)) return void 0;
-    const binary = join10(root2, "app", "resources", "codex.exe");
-    return (await stat6(binary)).isFile() ? binary : void 0;
+    return isAbsolute5(root2) ? root2 : void 0;
   } catch {
     return void 0;
   }
@@ -111351,6 +111868,136 @@ function imageFrameParts(event2, data2, limit) {
   return encodeImageFrameParts(event2, data2, limit)?.map((part) => part.data);
 }
 
+// packages/plugin/src/filter-history-tools.ts
+var TOOL_EVENT_TYPES = /* @__PURE__ */ new Set([
+  "tool/call",
+  "tool/result",
+  "tool/ptc-dispatch",
+  "tool/ptc-dispatch-start",
+  "tool/code-dispatch",
+  "tool/code-dispatch-start"
+]);
+var isRow = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+var eventOf = (row) => isRow(row) ? isRow(row.event) ? row.event : row : void 0;
+var retainedTools = /* @__PURE__ */ new Set([
+  "present",
+  "present_files",
+  "write",
+  "write_file",
+  "write_to_file",
+  "edit",
+  "edit_file",
+  "patch",
+  "replace_file_content",
+  "multi_replace_file_content",
+  "str_replace_editor",
+  "group_relay",
+  "ask_user_question",
+  "remote_download_file",
+  "remote_upload_file",
+  "codex.filechange",
+  "codex.image",
+  "codex.subagent"
+]);
+function keepPayload(value) {
+  if (typeof value === "string") return value.includes('"replies"') || value.includes('\\"replies\\"');
+  if (Array.isArray(value)) return value.some(keepPayload);
+  if (!isRow(value)) return false;
+  if (value.failed === true || value.isError === true || value.success === false || value.ok === false || value.error || typeof value.exitCode === "number" && value.exitCode !== 0 || typeof value.status === "string" && !["completed", "success", "finished", "succeeded"].includes(value.status) || value.type === "image" || value.type === "file" || value.attachment || value.images || value.files || value.uiResultMeta || value.replies) return true;
+  return Object.values(value).some(keepPayload);
+}
+function callId(data2) {
+  const message = isRow(data2.message) ? data2.message : {};
+  const source = isRow(message.source) ? message.source : {};
+  const id7 = source.callId ?? data2.callId ?? message.toolCallId ?? data2.toolCallId ?? data2.id;
+  return typeof id7 === "string" && id7.length ? id7 : void 0;
+}
+function assistantBlocks(data2) {
+  const message = isRow(data2.message) ? data2.message : data2;
+  return Array.isArray(message.content) ? message.content : [];
+}
+function filterPage(rows, active2) {
+  const started = /* @__PURE__ */ new Set();
+  const calls = /* @__PURE__ */ new Set();
+  const finished = /* @__PURE__ */ new Set();
+  const keep = /* @__PURE__ */ new Set();
+  const closedTurns = /* @__PURE__ */ new Set();
+  const turns = /* @__PURE__ */ new Map();
+  let oldest = Infinity;
+  function observe(data2, result) {
+    const id7 = callId(data2);
+    if (!id7) return;
+    const name2 = String(data2.toolName ?? data2.name ?? "").toLowerCase();
+    if (retainedTools.has(name2) || name2.startsWith("ui_") || keepPayload(data2)) keep.add(id7);
+    if (data2.turn !== void 0) {
+      if (turns.has(id7) && turns.get(id7) !== data2.turn) keep.add(id7);
+      turns.set(id7, data2.turn);
+    }
+    if (result) {
+      if (!started.has(id7) || finished.has(id7)) keep.add(id7);
+      finished.add(id7);
+    } else {
+      if (finished.has(id7)) keep.add(id7);
+      started.add(id7);
+    }
+  }
+  for (const row of rows) {
+    const event2 = eventOf(row);
+    if (!event2 || typeof event2.seq !== "number" || !Number.isSafeInteger(event2.seq) || event2.seq < 0) return;
+    oldest = Math.min(oldest, event2.seq);
+    if (!isRow(event2.data)) continue;
+    const data2 = event2.data;
+    if (event2.type === "turn/end" && data2.turn !== void 0) closedTurns.add(data2.turn);
+    if (event2.type === "assistant/message") {
+      for (const block of assistantBlocks(data2)) {
+        if (isRow(block) && block.type === "tool-call") observe(block, false);
+      }
+    } else if (typeof event2.type === "string" && event2.type.startsWith("tool/")) {
+      if (TOOL_EVENT_TYPES.has(event2.type)) {
+        const id7 = callId(data2);
+        if (id7 && event2.type === "tool/call") {
+          if (calls.has(id7)) keep.add(id7);
+          calls.add(id7);
+        }
+        if (id7 && isRow(row) && keepPayload(row.view)) keep.add(id7);
+        if (id7 && isRow(data2.message) && Array.isArray(data2.message.content) && data2.message.content.some((block) => isRow(block) && block.type === "tool-result" && block.toolCallId !== id7)) keep.add(id7);
+        observe(data2, event2.type === "tool/result");
+      } else {
+        const id7 = callId(data2);
+        if (id7) keep.add(id7);
+      }
+    }
+  }
+  for (const id7 of finished) {
+    if (keep.has(id7) || active2 && !closedTurns.has(turns.get(id7))) finished.delete(id7);
+  }
+  if (!finished.size) return;
+  const filtered = rows.flatMap((row) => {
+    const event2 = eventOf(row);
+    if (!isRow(event2.data)) return [row];
+    const data2 = event2.data;
+    if (typeof event2.type === "string" && event2.type.startsWith("tool/") && finished.has(callId(data2) ?? "")) return [];
+    if (event2.type !== "assistant/message") return [row];
+    const blocks = assistantBlocks(data2);
+    const content = blocks.filter((block) => !isRow(block) || block.type !== "tool-call" || !finished.has(callId(block) ?? ""));
+    if (content.length === blocks.length) return [row];
+    const next = { ...event2, data: isRow(data2.message) ? { ...data2, message: { ...data2.message, content } } : { ...data2, content } };
+    return [isRow(row) && isRow(row.event) ? { ...row, event: next } : next];
+  });
+  return { rows: filtered, oldest };
+}
+function filterHistoryTools(value) {
+  if (!isRow(value)) return value;
+  if (value.ok === true && isRow(value.value)) return { ...value, value: filterHistoryTools(value.value) };
+  let page = value;
+  for (const key of ["records", "events"]) {
+    if (!Array.isArray(value[key])) continue;
+    const filtered = filterPage(value[key], Boolean(value.activeTurnId || value.running));
+    if (filtered) page = { ...page, [key]: filtered.rows, compactOldestSeq: filtered.oldest };
+  }
+  return page;
+}
+
 // packages/plugin/src/compact-bot-round.ts
 var HEADER = '{"replies"';
 var SAVE_TOKEN_SUFFIX_RE = /\n\n\[save-token #[\s\S]*$/u;
@@ -111500,14 +112147,6 @@ function compactBotRound(text) {
 var LIMIT = 512;
 var MARKER = "\n[Compact history: output omitted]";
 var ROUND_BUDGET = 128 * 1024;
-var TOOL_EVENT_TYPES = /* @__PURE__ */ new Set([
-  "tool/call",
-  "tool/result",
-  "tool/ptc-dispatch",
-  "tool/ptc-dispatch-start",
-  "tool/code-dispatch",
-  "tool/code-dispatch-start"
-]);
 var object3 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 function preservedRound(text, budget) {
   const round = compactBotRound(text);
@@ -111628,8 +112267,8 @@ function project(value, budget) {
   }
   return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, project(child, budget)]));
 }
-function compactHistory(value) {
-  return project(value, { remaining: ROUND_BUDGET });
+function compactHistory(value, filterTools = false) {
+  return project(filterTools ? filterHistoryTools(value) : value, { remaining: ROUND_BUDGET });
 }
 
 // packages/plugin/src/codex/history-preview.ts
@@ -111947,6 +112586,7 @@ var CodexPeerBridge = class {
     this.logger = logger2;
   }
   compactHistoryEnabled = false;
+  filterHistoryTools = false;
   streams = /* @__PURE__ */ new Map();
   openingStreams = /* @__PURE__ */ new Map();
   pendingOpens = /* @__PURE__ */ new Map();
@@ -111963,8 +112603,13 @@ var CodexPeerBridge = class {
   async callDomain(input4, logFailure) {
     this.requireOpen();
     try {
-      const result = await previewCall(this, input4, (value) => this.domain.call(this.context.connectionId, value));
-      return this.compactHistoryEnabled && safeMethod(input4) === "dsh/sessionHistory" ? compactHistory(result) : result;
+      const history2 = this.compactHistoryEnabled && safeMethod(input4) === "dsh/sessionHistory";
+      const filter = history2 && this.filterHistoryTools;
+      const result = await previewCall(this, input4, async (value) => {
+        const page = await this.domain.call(this.context.connectionId, value);
+        return filter ? filterHistoryTools(page) : page;
+      });
+      return history2 ? compactHistory(result) : result;
     } catch (error62) {
       if (logFailure) {
         this.logger?.warn("Codex call failed", {
@@ -115953,6 +116598,7 @@ async function handleProjectCreate(ctx, _connectionId, params, assertCurrent) {
     idempotencyKey: params.idempotencyKey
   }));
 }
+var CODEX_HISTORY_PAGE_BYTES = 512 * 1024;
 async function handleSessionHistory(ctx, connectionId, params, assertCurrent, diagnosticScope) {
   const threadId = params.threadId;
   const latestHistory = params.beforeSeq === void 0 && params.throughSeq === void 0;
@@ -115968,6 +116614,7 @@ async function handleSessionHistory(ctx, connectionId, params, assertCurrent, di
     page = paginateCodexNativeHistory(
       projectCodexNativeHistory(thread, `codex:${threadId}`),
       {
+        maxBytes: CODEX_HISTORY_PAGE_BYTES,
         beforeSeq: optionalInteger3(params.beforeSeq),
         throughSeq: optionalInteger3(params.throughSeq),
         maxMessages: optionalInteger3(params.maxMessages),
@@ -116647,6 +117294,11 @@ var CodexRemoteDomain = class {
   hasWorkspacePeer(connectionId) {
     return this.isAvailable() && this.peers.has(connectionId);
   }
+  async hiveWorkspaceRoots(connectionId) {
+    if (!this.hasWorkspacePeer(connectionId)) return [];
+    const { roots } = await this.workspaceAuthority.readWorkspaceAuthority();
+    return this.hasWorkspacePeer(connectionId) ? roots : [];
+  }
   /** Host-level workspace lookup (independent of a specific peer connection) for turn-diff capture. */
   async resolveThreadWorkspaceForHost(threadId) {
     if (this.closed) return void 0;
@@ -116866,6 +117518,10 @@ var CodexRemoteDomain = class {
         await appServer.close().catch(() => void 0);
         return;
       }
+      if (this.probeCache) {
+        await this.probeCache.clear("codex");
+        if (this.closed || generation !== this.lifecycleGeneration || this.appServer !== appServer) return;
+      }
       const account = await appServer.call("account/read", { refreshToken: false }, 15e3);
       if (!accountCanRun(account)) {
         throw new RpcError("CODEX_AUTH_REQUIRED", "Codex is not signed in on this Host.");
@@ -116879,7 +117535,6 @@ var CodexRemoteDomain = class {
       this.state = "ready";
       this.restartAttempt = 0;
       this.unavailableCode = void 0;
-      void this.probeCache?.clear("codex");
       this.logger.info("Codex Remote domain ready");
     } catch (error62) {
       await this.disposeAppServer(appServer);
@@ -117303,8 +117958,8 @@ function findDisallowedBackendPromptCommand(backend, prompt) {
   const matchText = (text) => {
     const match = SLASH_COMMAND_PATTERN.exec(text.trimStart());
     if (!match) return void 0;
-    const command = match[1].toLowerCase();
-    return COPILOT_DISALLOWED_SLASH_COMMAND_SET.has(command) ? command : void 0;
+    const command2 = match[1].toLowerCase();
+    return COPILOT_DISALLOWED_SLASH_COMMAND_SET.has(command2) ? command2 : void 0;
   };
   if (typeof prompt === "string") return matchText(prompt);
   if (!Array.isArray(prompt)) return void 0;
@@ -122567,13 +123222,13 @@ var AntigravityAcpClient = class _AntigravityAcpClient {
       } else if (stepType === "tool") {
         const toolInfo = step.tool_info ?? {};
         const toolName = typeof step.tool_name === "string" ? step.tool_name : toolInfo.name ?? "tool";
-        const callId = String(step.step_index ?? Date.now());
+        const callId2 = String(step.step_index ?? Date.now());
         if (step.state === "ACTIVE") {
           this.emitNotification("session/update", {
             sessionId,
             update: {
               sessionUpdate: "tool_call",
-              callId,
+              callId: callId2,
               name: toolName,
               parameters: toolInfo.parameters ?? {}
             }
@@ -122585,7 +123240,7 @@ var AntigravityAcpClient = class _AntigravityAcpClient {
             sessionId,
             update: {
               sessionUpdate: "tool_call_update",
-              callId,
+              callId: callId2,
               status: status2,
               ...reply.images.length ? { content: reply.images, output: reply.text } : { output: typeof toolInfo.output === "string" ? toolInfo.output : JSON.stringify(toolInfo.output ?? "") }
             }
@@ -123535,17 +124190,17 @@ function sliceAcpHistoryEvents(events, beforeSeq, maxMessages = DEFAULT_ACP_HIST
     const inner = innerEvent(pool[index]);
     const type = typeof inner?.type === "string" ? inner.type : "";
     if (type === "tool/result") {
-      const callId = extractToolCallId(inner?.data);
-      if (callId !== void 0 && remainingCalls.has(callId)) neededToolCalls.add(callId);
+      const callId2 = extractToolCallId(inner?.data);
+      if (callId2 !== void 0 && remainingCalls.has(callId2)) neededToolCalls.add(callId2);
       continue;
     }
     if (type === "tool/call") {
-      const callId = extractToolCallId(inner?.data);
-      if (callId !== void 0) {
-        neededToolCalls.delete(callId);
-        const remaining = (remainingCalls.get(callId) ?? 1) - 1;
-        if (remaining === 0) remainingCalls.delete(callId);
-        else remainingCalls.set(callId, remaining);
+      const callId2 = extractToolCallId(inner?.data);
+      if (callId2 !== void 0) {
+        neededToolCalls.delete(callId2);
+        const remaining = (remainingCalls.get(callId2) ?? 1) - 1;
+        if (remaining === 0) remainingCalls.delete(callId2);
+        else remainingCalls.set(callId2, remaining);
       }
       visibleCount += 1;
       continue;
@@ -123797,21 +124452,21 @@ async function hydrateTranscriptRecords(conversationId, sessionId, records, opti
           const toolName = typeof call2.name === "string" && call2.name.length > 0 ? call2.name : "tool";
           const count = seenNames.get(toolName) ?? 0;
           seenNames.set(toolName, count + 1);
-          const callId = count === 0 ? `${record15.step_index}:${toolName}` : `${record15.step_index}:${toolName}:${count}`;
+          const callId2 = count === 0 ? `${record15.step_index}:${toolName}` : `${record15.step_index}:${toolName}:${count}`;
           const isError = call2.status === "ERROR";
           push2("tool/call", {
             turn: currentTurn,
             step: 1,
-            callId,
+            callId: callId2,
             name: toolName,
             arguments: typeof call2.args === "object" && call2.args !== null ? JSON.stringify(call2.args) : "{}",
-            toolCallId: callId,
+            toolCallId: callId2,
             toolName,
             status: isError ? "failed" : "finished"
           }, time3, false);
           if (call2.status !== "CALLING" && call2.status !== "EXECUTING") {
             const reply = agyReply(call2.result);
-            const images = acpOutputImages(reply.images, `${sessionId}:${callId}`);
+            const images = acpOutputImages(reply.images, `${sessionId}:${callId2}`);
             let resultText = "";
             if (images.length) resultText = reply.text;
             else if (typeof call2.result === "string") {
@@ -123827,12 +124482,12 @@ async function hydrateTranscriptRecords(conversationId, sessionId, records, opti
               turn: currentTurn,
               step: 1,
               message: {
-                id: `${sessionId}:${record15.step_index}:tool-result:${callId}`,
+                id: `${sessionId}:${record15.step_index}:tool-result:${callId2}`,
                 role: "user",
-                source: { kind: "tool", callId },
+                source: { kind: "tool", callId: callId2 },
                 content: [{
                   type: "tool-result",
-                  toolCallId: callId,
+                  toolCallId: callId2,
                   content: [...resultText.length > 0 ? [{ type: "text", text: resultText }] : [], ...images],
                   ...isError ? { isError: true } : {}
                 }]
@@ -124266,6 +124921,7 @@ var AcpPeerBridge = class {
     this.logger = logger2;
   }
   compactHistoryEnabled = false;
+  filterHistoryTools = false;
   toolControllers = /* @__PURE__ */ new Map();
   streams = /* @__PURE__ */ new Map();
   pendingReleaseSessions = /* @__PURE__ */ new Set();
@@ -124301,7 +124957,7 @@ var AcpPeerBridge = class {
     try {
       const result = await this.domain.call(this.context.connectionId, input4, signal);
       signal?.throwIfAborted();
-      return this.compactHistoryEnabled && safeMethod2(input4) === "dsh/sessionHistory" ? compactHistory(result) : result;
+      return this.compactHistoryEnabled && safeMethod2(input4) === "dsh/sessionHistory" ? compactHistory(result, this.filterHistoryTools) : result;
     } catch (error62) {
       if (logFailure) {
         this.logger?.warn("Cursor call failed", {
@@ -124590,7 +125246,7 @@ function safeMethod2(input4) {
 // packages/plugin/src/acp/workspace-store.ts
 import { mkdir as mkdir6, readFile as readFile9, rename as rename5, writeFile as writeFile5 } from "node:fs/promises";
 import { dirname as dirname9, join as join17 } from "node:path";
-var PROTOTYPE_KEYS2 = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype"]);
+var PROTOTYPE_KEYS3 = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype"]);
 function emptyBackends() {
   return /* @__PURE__ */ Object.create(null);
 }
@@ -124637,11 +125293,11 @@ var AcpWorkspaceStore = class _AcpWorkspaceStore {
     this.loaded = true;
   }
   getBackend(backend) {
-    if (PROTOTYPE_KEYS2.has(backend) || !Object.hasOwn(this.data.backends, backend)) return void 0;
+    if (PROTOTYPE_KEYS3.has(backend) || !Object.hasOwn(this.data.backends, backend)) return void 0;
     return this.data.backends[backend];
   }
   ensureBackend(backend) {
-    if (PROTOTYPE_KEYS2.has(backend)) {
+    if (PROTOTYPE_KEYS3.has(backend)) {
       throw new Error(`Reserved ACP backend key: ${backend}`);
     }
     let entry2 = Object.hasOwn(this.data.backends, backend) ? this.data.backends[backend] : void 0;
@@ -124769,12 +125425,12 @@ var AcpWorkspaceStore = class _AcpWorkspaceStore {
   }
   async getSessionPermission(sessionId) {
     await this.load();
-    if (PROTOTYPE_KEYS2.has(sessionId) || !Object.hasOwn(this.data.sessionPermissions, sessionId)) return void 0;
+    if (PROTOTYPE_KEYS3.has(sessionId) || !Object.hasOwn(this.data.sessionPermissions, sessionId)) return void 0;
     return this.data.sessionPermissions[sessionId];
   }
   async setSessionPermission(sessionId, preset) {
     await this.load();
-    if (PROTOTYPE_KEYS2.has(sessionId)) {
+    if (PROTOTYPE_KEYS3.has(sessionId)) {
       throw new Error(`Reserved ACP session key: ${sessionId}`);
     }
     this.data.sessionPermissions[sessionId] = preset;
@@ -124790,7 +125446,7 @@ function normalizeStore2(value) {
   const backends = emptyBackends();
   if (isRecord27(value.backends)) {
     for (const [key, raw] of Object.entries(value.backends)) {
-      if (PROTOTYPE_KEYS2.has(key) || !isRecord27(raw)) continue;
+      if (PROTOTYPE_KEYS3.has(key) || !isRecord27(raw)) continue;
       const workspaces = Array.isArray(raw.workspaces) ? raw.workspaces.flatMap((item) => isRecord27(item) && typeof item.path === "string" && item.path.length > 0 ? [{
         path: item.path,
         ...typeof item.title === "string" && item.title.trim() ? { title: item.title.trim() } : {},
@@ -124810,7 +125466,7 @@ function normalizeStore2(value) {
   const sessionPermissions = emptyPermissions();
   if (isRecord27(value.sessionPermissions)) {
     for (const [key, preset] of Object.entries(value.sessionPermissions)) {
-      if (!PROTOTYPE_KEYS2.has(key) && (preset === "workspace-write" || preset === "danger-full-access")) {
+      if (!PROTOTYPE_KEYS3.has(key) && (preset === "workspace-write" || preset === "danger-full-access")) {
         sessionPermissions[key] = preset;
       }
     }
@@ -125432,16 +126088,16 @@ var AcpRemoteGateway = class {
       const backend = typeof call2.params.backend === "string" ? call2.params.backend : this.defaultBackend();
       if (backend === "antigravity" && !this.isNativeCatalogBackend("antigravity")) {
         if (path.trim() !== "" && call2.params.prewarm !== false) {
-          const cwd2 = await this.requireExistingDirectory(path);
+          const cwd3 = await this.requireExistingDirectory(path);
           assertCurrent();
-          this.requireAcp("antigravity").prewarmSession?.(cwd2);
+          this.requireAcp("antigravity").prewarmSession?.(cwd3);
         }
         const paged = call2.params.offset !== void 0;
         const found = await discoverAntigravitySessions(path, offset2 + limit + (paged ? 1 : 0));
         const items = found.slice(offset2, offset2 + limit);
-        if (path) {
-          const cwd2 = await this.requireExistingDirectory(path);
-          assertCurrent();
+        const cwd2 = path ? await this.requireExistingDirectory(path) : void 0;
+        assertCurrent();
+        if (cwd2) {
           for (const { conversationId } of items) {
             const bound = this.sessionBackends.get(conversationId);
             const known = this.sessionCwds.get(conversationId);
@@ -125464,7 +126120,11 @@ var AcpRemoteGateway = class {
         this.logger.info("ACP session list fetched", { count: items.length });
         return {
           ...paged ? { hasMore: found.length > offset2 + limit } : {},
-          items: items.map((item) => titles.has(item.conversationId) ? { ...item, title: titles.get(item.conversationId), titleOverridden: true } : item)
+          items: items.map((item) => ({
+            ...item,
+            ...cwd2 ? { cwd: cwd2 } : {},
+            ...titles.has(item.conversationId) ? { title: titles.get(item.conversationId), titleOverridden: true } : {}
+          }))
         };
       }
       if (this.isNativeCatalogBackend(backend)) {
@@ -127888,6 +128548,7 @@ var CandidateStartupLogger = class {
 };
 
 // packages/plugin/src/control-runtime.ts
+var BACKEND_AVAILABILITY_TTL_MS = 3e4;
 var PluginControlRuntime = class {
   constructor(config2, identityDirectory, settings, client, host, switchServer, updates, useDefaultStorage = false, logStore, modelShare) {
     this.config = config2;
@@ -127903,6 +128564,11 @@ var PluginControlRuntime = class {
   }
   logoutFlight;
   serverSwitchFlight;
+  profileChanges = Promise.resolve();
+  savingRpcPolicy = false;
+  settingsViewFlight;
+  availabilityCache = /* @__PURE__ */ new Map();
+  availabilityFlights = /* @__PURE__ */ new Map();
   startupFailure;
   storageAvailable = true;
   setStartupFailure(error62, options) {
@@ -127944,9 +128610,41 @@ var PluginControlRuntime = class {
     if (!result.ok) throw new ClientModeError("STATUS_UNAVAILABLE", result.error.message);
     return result.value;
   }
+  // replace() commits a whole profile. Queue the read, edit, commit and live
+  // application together. Enqueue only at the outer boundary (e.g. Codex
+  // delegates to setAcp); never wait on a second writer from inside a writer.
+  changeProfile(operation) {
+    const result = this.profileChanges.then(operation);
+    this.profileChanges = result.then(() => void 0, () => void 0);
+    return result;
+  }
+  changeAuthorization(operation) {
+    if (this.logoutFlight) this.logoutFlight.joinable = false;
+    return this.changeProfile(operation);
+  }
+  queueRuntimeChange(operation) {
+    const pendingLogout = this.logoutFlight?.task;
+    return this.changeProfile(async () => {
+      await pendingLogout;
+      return operation();
+    });
+  }
   async handle(endpoint, payload, signal) {
+    if (this.serverSwitchFlight && endpoint !== "settings.server.set" && endpoint !== "settings.identity.reset" && endpoint !== "settings.startup.retry" && endpoint !== "settings.legacyStorage.skip") {
+      try {
+        await this.serverSwitchFlight;
+      } catch (error62) {
+        return fail4(error62);
+      }
+    }
+    const dispatch = () => this.dispatch(endpoint, payload, signal);
+    if (endpoint.startsWith("host.pairing.") || endpoint === "host.authorization.set" || endpoint === "host.reconnect" || endpoint === "host.account.login" || endpoint === "host.registration-code.submit" || endpoint === "client.account.login" || endpoint === "client.account.qr.poll") {
+      return this.changeAuthorization(dispatch);
+    }
+    return dispatch();
+  }
+  async dispatch(endpoint, payload, signal) {
     try {
-      if (endpoint !== "settings.server.set" && endpoint !== "settings.identity.reset" && endpoint !== "settings.startup.retry" && endpoint !== "settings.legacyStorage.skip") await this.serverSwitchFlight;
       if (endpoint.startsWith("host.pairing.")) {
         if (this.host?.pairingControl === void 0) throw new ClientModeError("METHOD_NOT_ALLOWED", "Host device pairing is unavailable.");
         const action = endpoint.slice("host.pairing.".length);
@@ -127959,27 +128657,53 @@ var PluginControlRuntime = class {
           await this.persistHostControlEnabled(true, { onlyIfChanged: true });
           if (this.host.hostStatus().pairingHostOnly) await this.client?.handleControl("mode.set", { mode: "local" }, signal);
         }
+        if (action !== "status" || view?.localSaved) this.invalidateSettingsView();
         return ok3(view);
       }
-      if (endpoint === "settings.development.set") return ok3(await this.setDevelopment(payload));
-      if (endpoint === "settings.appearance.set") return ok3(await this.setAppearance(payload));
-      if (endpoint === "settings.notifications.set") return ok3(await this.setNotifications(payload));
+      if (endpoint === "settings.hive.list" || endpoint === "settings.hive.remove" || endpoint === "settings.hive.mode") {
+        const host = this.host;
+        if (!host?.listHiveRooms) throw new ClientModeError("METHOD_NOT_ALLOWED", "Hive is unavailable.");
+        if (endpoint !== "settings.hive.list") {
+          const target3 = hiveChange.safeParse(payload);
+          if (!target3.success || target3.data.kind === "mode" !== (endpoint === "settings.hive.mode")) {
+            throw new ClientModeError("INVALID_MESSAGE", "Invalid Hive selection.");
+          }
+          if (!this.settings || !host.applyHiveChange || !resolveConfig(this.settings.get()).hive?.enabled) {
+            throw new ClientModeError("METHOD_NOT_ALLOWED", "Hive management is disabled.");
+          }
+          if (!await host.applyHiveChange(target3.data)) throw new ClientModeError("INVALID_MESSAGE", "Hive selection expired.");
+        }
+        return ok3(host.listHiveRooms());
+      }
+      if (endpoint === "settings.development.set") return ok3(await this.changeProfile(() => this.setDevelopment(payload)));
+      if (endpoint === "settings.appearance.set") return ok3(await this.changeProfile(() => this.setAppearance(payload)));
+      if (endpoint === "settings.notifications.set") return ok3(await this.changeProfile(() => this.setNotifications(payload)));
       if (endpoint === "settings.get") return ok3(await this.settingsView());
-      if (endpoint === "settings.configure") return ok3(await this.configure(payload));
+      if (endpoint === "settings.configure") return ok3(await this.changeAuthorization(() => this.configure(payload)));
       if (endpoint === "settings.server.set") return ok3(await this.setServer(payload));
       if (endpoint === "settings.startup.retry") return ok3(await this.retryStartup());
       if (endpoint === "settings.legacyStorage.skip") return ok3(await this.skipLegacyStorage());
-      if (endpoint === "settings.role.set") return ok3(await this.setRole(payload));
-      if (endpoint === "settings.codex.set") return ok3(await this.setCodex(payload));
-      if (endpoint === "settings.cursor.set") return ok3(await this.setCursor(payload));
-      if (endpoint === "settings.acp.set") return ok3(await this.setAcp(payload));
-      if (endpoint === "settings.acp.add") return ok3(await this.addAcp(payload));
-      if (endpoint === "settings.acp.remove") return ok3(await this.removeAcp(payload));
+      if (endpoint === "settings.role.set") return ok3(await this.changeAuthorization(() => this.setRole(payload)));
+      if (endpoint === "settings.codex.set") return ok3(await this.changeProfile(() => this.setCodex(payload)));
+      if (endpoint === "settings.cursor.set") return ok3(await this.changeProfile(() => this.setCursor(payload)));
+      if (endpoint === "settings.acp.set") return ok3(await this.changeProfile(() => this.setAcp(payload)));
+      if (endpoint === "settings.acp.check") return ok3(await this.checkAcp(payload));
+      if (endpoint === "settings.acp.add") return ok3(await this.changeProfile(() => this.addAcp(payload)));
+      if (endpoint === "settings.acp.remove") return ok3(await this.changeProfile(() => this.removeAcp(payload)));
       if (endpoint === "settings.acp.installOrConfigure") return ok3(await this.installOrConfigureAcp(payload));
       if (endpoint === "settings.logout") return ok3(await this.logout());
       if (endpoint === "settings.identity.reset") return ok3(await this.resetIdentity(payload));
       if (endpoint === "settings.logs.get") return ok3(await this.getLogs(payload));
       if (endpoint === "settings.logs.clear") return ok3(await this.clearLogs());
+      if (endpoint === "settings.remoteRpcAllowlist.set" || endpoint === "settings.remoteRpcPlugin.set") {
+        if (this.savingRpcPolicy) throw new ClientModeError("SETTINGS_BUSY", "An RPC policy update is in progress.");
+        this.savingRpcPolicy = true;
+        try {
+          return ok3(await this.changeProfile(() => this.setRemoteRpcAllowlist(payload, endpoint === "settings.remoteRpcPlugin.set")));
+        } finally {
+          this.savingRpcPolicy = false;
+        }
+      }
       if (endpoint === "modelshare.connections") return ok3(await this.modelShareConnections(payload));
       if (endpoint === "modelshare.get") return ok3(await this.modelShareGet());
       if (endpoint === "modelshare.set") return ok3(await this.modelShareSet(payload));
@@ -128034,7 +128758,10 @@ var PluginControlRuntime = class {
       if (endpoint === "host.account.login") {
         if (this.client !== void 0) {
           const result = await this.client.handleControl(endpoint, payload, signal);
-          if (result.ok) await this.persistHostControlEnabled(true, { onlyIfChanged: true });
+          if (result.ok) {
+            await this.persistHostControlEnabled(true, { onlyIfChanged: true });
+            this.invalidateSettingsView();
+          }
           return result;
         }
         if (this.host === void 0) throw new ClientModeError("METHOD_NOT_ALLOWED", "This plugin is not running as a Host.");
@@ -128044,12 +128771,16 @@ var PluginControlRuntime = class {
         }
         const authorization = await this.host.authorizeHostWithAccount(value.email, value.password, readAccountVerification(value.verification));
         await this.persistHostControlEnabled(true, { onlyIfChanged: true });
+        this.invalidateSettingsView();
         return ok3(authorization);
       }
       if (endpoint === "host.registration-code.submit") {
         if (this.client !== void 0) {
           const result = await this.client.handleControl(endpoint, payload, signal);
-          if (result.ok) await this.persistHostControlEnabled(true, { onlyIfChanged: true });
+          if (result.ok) {
+            await this.persistHostControlEnabled(true, { onlyIfChanged: true });
+            this.invalidateSettingsView();
+          }
           return result;
         }
         if (this.host === void 0) throw new ClientModeError("METHOD_NOT_ALLOWED", "This plugin is not running as a Host.");
@@ -128059,6 +128790,7 @@ var PluginControlRuntime = class {
         }
         const authorization = await this.host.authorizeHostWithCode(value.code);
         await this.persistHostControlEnabled(true, { onlyIfChanged: true });
+        this.invalidateSettingsView();
         return ok3(authorization);
       }
       if (endpoint === "attention.ackUnread" && this.localAttentionMode()) {
@@ -128132,14 +128864,14 @@ var PluginControlRuntime = class {
       status: "authorized",
       role: value.role,
       ...authorization.account === void 0 ? {} : { account: authorization.account },
-      settings: await this.settingsView()
+      settings: await this.refreshSettingsView()
     };
   }
   async setServer(payload) {
     if (this.serverSwitchFlight !== void 0) {
       throw new ClientModeError("SERVER_SWITCH_BUSY", "A Server switch is already in progress.");
     }
-    const flight = this.applyServer(payload);
+    const flight = this.queueRuntimeChange(() => this.applyServer(payload));
     this.serverSwitchFlight = flight;
     try {
       return await flight;
@@ -128156,8 +128888,7 @@ var PluginControlRuntime = class {
     if (switchServer === void 0) {
       throw new ClientModeError("SETTINGS_UNAVAILABLE", "Remote startup retry is unavailable in this profile.");
     }
-    const flight = (async () => {
-      await this.logoutFlight;
+    const flight = this.queueRuntimeChange(async () => {
       try {
         const targetConfig = this.settings === void 0 ? this.config : resolveConfig(this.settings.get());
         const runtimes = await switchServer(targetConfig);
@@ -128169,8 +128900,8 @@ var PluginControlRuntime = class {
         this.setStartupFailure(error62);
         throw error62;
       }
-      return this.settingsView();
-    })();
+      return this.refreshSettingsView();
+    });
     this.serverSwitchFlight = flight;
     try {
       return await flight;
@@ -128183,8 +128914,7 @@ var PluginControlRuntime = class {
       throw new ClientModeError("SERVER_SWITCH_BUSY", "A Server switch is already in progress.");
     }
     if (this.startupFailure === void 0) return this.settingsView();
-    const flight = (async () => {
-      await this.logoutFlight;
+    const flight = this.queueRuntimeChange(async () => {
       try {
         const targetConfig = this.settings === void 0 ? this.config : resolveConfig(this.settings.get());
         const role2 = targetConfig.role === "client" ? "client" : "host";
@@ -128205,8 +128935,8 @@ var PluginControlRuntime = class {
         this.setStartupFailure(error62, isStorageUnavailableFailure(error62) ? { storageAvailable: false } : void 0);
         throw error62;
       }
-      return this.settingsView();
-    })();
+      return this.refreshSettingsView();
+    });
     this.serverSwitchFlight = flight;
     try {
       return await flight;
@@ -128215,7 +128945,6 @@ var PluginControlRuntime = class {
     }
   }
   async applyServer(payload) {
-    await this.logoutFlight;
     if (this.settings === void 0) {
       throw new ClientModeError("SETTINGS_UNAVAILABLE", "DSH user settings are unavailable in this profile.");
     }
@@ -128239,15 +128968,15 @@ var PluginControlRuntime = class {
         }
       }
       this.config = next;
-      return { ...await this.settingsView(), applies: "live" };
+      return { ...await this.refreshSettingsView(), applies: "live" };
     }
-    return this.settingsView();
+    return this.refreshSettingsView();
   }
   async resetIdentity(payload) {
     if (this.serverSwitchFlight !== void 0) {
       throw new ClientModeError("SERVER_SWITCH_BUSY", "A Server switch is already in progress.");
     }
-    const flight = this.applyResetIdentity(payload);
+    const flight = this.queueRuntimeChange(() => this.applyResetIdentity(payload));
     this.serverSwitchFlight = flight;
     try {
       return await flight;
@@ -128256,7 +128985,6 @@ var PluginControlRuntime = class {
     }
   }
   async applyResetIdentity(payload) {
-    await this.logoutFlight;
     const value = payload === void 0 ? {} : record12(payload);
     const roleArg = value.role === void 0 ? "all" : value.role;
     if (roleArg !== "host" && roleArg !== "client" && roleArg !== "all") {
@@ -128285,9 +129013,9 @@ var PluginControlRuntime = class {
         this.setStartupFailure(error62);
         throw error62;
       }
-      return { ...await this.settingsView(), applies: "live" };
+      return { ...await this.refreshSettingsView(), applies: "live" };
     }
-    return { ...await this.settingsView(), applies: this.startupFailure === void 0 ? "live" : "restart" };
+    return { ...await this.refreshSettingsView(), applies: this.startupFailure === void 0 ? "live" : "restart" };
   }
   async setRole(payload) {
     if (this.settings === void 0) {
@@ -128304,7 +129032,7 @@ var PluginControlRuntime = class {
       await this.authorizeOwnedRole(current.serverUrl, currentRole, role2);
     }
     await this.settings.replace({ ...current, role: role2 });
-    return this.settingsView();
+    return this.refreshSettingsView();
   }
   currentLogLevel() {
     if (this.settings === void 0) return this.config.logLevel;
@@ -128365,7 +129093,46 @@ var PluginControlRuntime = class {
     if (value.hiveEnabled !== void 0) this.host?.setHiveEnabled?.(value.hiveEnabled);
     if (value.terminalEnabled !== void 0) this.host?.setTerminalEnabled?.(value.terminalEnabled);
     if (value.ports !== void 0) this.host?.setLoopbackPorts?.(value.ports);
-    return this.settingsView();
+    return this.refreshSettingsView();
+  }
+  async setRemoteRpcAllowlist(payload, toggle) {
+    if (this.settings === void 0) {
+      throw new ClientModeError("SETTINGS_UNAVAILABLE", "DSH user settings are unavailable in this profile.");
+    }
+    const value = record12(payload);
+    const current = this.settings.get();
+    const effective = resolveConfig({ ...current, remoteRpcAllowlist: storedRemoteRpcAllowlist(current.remoteRpcAllowlist) });
+    let grants = effective.remoteRpcPluginGrants ?? [];
+    let allowlist;
+    if (toggle) {
+      const { packageName: packageName2, enabled, endpoints } = value;
+      const live = this.host?.remoteRpcPlugins?.().find((item) => item.packageName === packageName2);
+      const listed = live?.endpoints ?? [];
+      if (typeof enabled !== "boolean" || !Array.isArray(endpoints) || (enabled ? !live : !live && !grants.some((item) => item.packageName === packageName2)) || listed.length !== endpoints.length || listed.some((endpoint, i) => endpoint !== endpoints[i])) {
+        throw new ClientModeError("RPC_PLUGIN_CHANGED", "Plugin methods changed. Refresh the settings before granting access.");
+      }
+      grants = grants.filter((grant) => grant.packageName !== packageName2);
+      if (enabled && live) grants.push(live);
+      allowlist = effective.remoteRpcAllowlist.filter((endpoint) => !listed.includes(endpoint));
+    } else {
+      if (!Array.isArray(value.remoteRpcAllowlist)) {
+        throw new ClientModeError("INVALID_MESSAGE", "remoteRpcAllowlist must be a list of endpoint names.");
+      }
+      try {
+        allowlist = normalizeRemoteRpcAllowlist(value.remoteRpcAllowlist);
+      } catch {
+        throw new ClientModeError("INVALID_MESSAGE", "Invalid additional RPC endpoint.");
+      }
+    }
+    const next = resolveConfig({ ...current, remoteRpcAllowlist: allowlist, remoteRpcPluginGrants: grants });
+    if (next.remoteRpcPluginGrants?.length !== grants.length) {
+      throw new ClientModeError("RPC_PLUGIN_CONFLICT", "Duplicate or excessive RPC permissions.");
+    }
+    await this.settings.replace(editableConfig(next));
+    const saved = resolveConfig(this.settings.get());
+    if (saved.remoteRpcPluginGrants?.length) this.host?.setRemoteRpcAllowlist?.(saved.remoteRpcAllowlist, saved.remoteRpcPluginGrants);
+    else this.host?.setRemoteRpcAllowlist?.(saved.remoteRpcAllowlist);
+    return this.refreshSettingsView();
   }
   async setAppearance(payload) {
     if (this.settings === void 0) throw new ClientModeError("SETTINGS_UNAVAILABLE", "DSH user settings are unavailable in this profile.");
@@ -128373,7 +129140,7 @@ var PluginControlRuntime = class {
     if (entry2 !== "standard" && entry2 !== "compact") throw new ClientModeError("INVALID_MESSAGE", "The sidebar entry style must be Standard or Compact.");
     const current = editableConfig(resolveConfig(this.settings.get()));
     await this.settings.replace(editableConfig(resolveConfig({ ...current, sidebar: { entry: entry2 } })));
-    return this.settingsView();
+    return this.refreshSettingsView();
   }
   async setNotifications(payload) {
     if (this.settings === void 0) throw new ClientModeError("SETTINGS_UNAVAILABLE", "DSH user settings are unavailable in this profile.");
@@ -128381,7 +129148,7 @@ var PluginControlRuntime = class {
     if (typeof enabled !== "boolean") throw new ClientModeError("INVALID_MESSAGE", "The task notification switch must be a boolean.");
     const current = editableConfig(resolveConfig(this.settings.get()));
     await this.settings.replace(editableConfig(resolveConfig({ ...current, notifications: { enabled } })));
-    return this.settingsView();
+    return this.refreshSettingsView();
   }
   async setCodex(payload) {
     if (this.settings === void 0) {
@@ -128411,8 +129178,9 @@ var PluginControlRuntime = class {
       }
     });
     await this.settings.replace(editableConfig(next));
+    this.invalidateSettingsView();
     await this.host?.setAgentBackends?.(resolveConfig(this.settings.get()));
-    return { ...await this.settingsView(), applies: "live" };
+    return { ...await this.refreshSettingsView(), applies: "live" };
   }
   async setAcp(payload) {
     if (this.settings === void 0) throw new ClientModeError("SETTINGS_UNAVAILABLE", "DSH user settings are unavailable in this profile.");
@@ -128429,8 +129197,9 @@ var PluginControlRuntime = class {
       ...backend === "codex" ? { codex: { ...current.codex, enabled } } : {},
       acp: { enabled: enabled || current.acp.enabled, backends }
     });
+    this.invalidateSettingsView();
     await this.host?.setAgentBackends?.(resolveConfig(this.settings.get()));
-    return { ...await this.settingsView(), applies: "live" };
+    return { ...await this.refreshSettingsView(), applies: "live" };
   }
   async addAcp(payload) {
     if (this.settings === void 0) throw new ClientModeError("SETTINGS_UNAVAILABLE", "DSH user settings are unavailable in this profile.");
@@ -128439,19 +129208,20 @@ var PluginControlRuntime = class {
       throw new ClientModeError("INVALID_MESSAGE", "ACP name, command, and arguments are required.");
     }
     const id7 = value.id.trim().toLowerCase();
-    const command = value.command.trim();
-    if (!command) throw new ClientModeError("INVALID_MESSAGE", "ACP command is required.");
+    const command2 = value.command.trim();
+    if (!command2) throw new ClientModeError("INVALID_MESSAGE", "ACP command is required.");
     if (!isValidAcpBackendId(id7)) {
       throw new ClientModeError("INVALID_MESSAGE", "ACP backend id must match ^[a-z0-9][a-z0-9_-]{0,31}$ and cannot use reserved names.");
     }
     const current = resolveConfig(this.settings.get());
     if (current.acp?.backends.some((item) => item.id === id7)) throw new ClientModeError("INVALID_MESSAGE", "ACP backend already exists.");
     const enabled = value.enabled === true;
-    const backends = [...current.acp?.backends ?? [], { id: id7, command, args: value.args, enabled }];
+    const backends = [...current.acp?.backends ?? [], { id: id7, command: command2, args: value.args, enabled }];
     const next = resolveConfig({ ...editableConfig(current), acp: { enabled: enabled || (current.acp?.enabled ?? true), backends } });
     await this.settings.replace(editableConfig(next));
+    this.invalidateSettingsView();
     await this.host?.setAgentBackends?.(resolveConfig(this.settings.get()));
-    return { ...await this.settingsView(), applies: "live" };
+    return { ...await this.refreshSettingsView(), applies: "live" };
   }
   async removeAcp(payload) {
     if (this.settings === void 0) throw new ClientModeError("SETTINGS_UNAVAILABLE", "DSH user settings are unavailable in this profile.");
@@ -128460,8 +129230,9 @@ var PluginControlRuntime = class {
     const current = resolveConfig(this.settings.get());
     const backends = (current.acp?.backends ?? []).filter((item) => item.id !== id7);
     await this.settings.replace(editableConfig({ ...current, acp: { enabled: current.acp?.enabled ?? true, backends } }));
+    this.invalidateSettingsView();
     await this.host?.setAgentBackends?.(resolveConfig(this.settings.get()));
-    return { ...await this.settingsView(), applies: "live" };
+    return { ...await this.refreshSettingsView(), applies: "live" };
   }
   async installOrConfigureAcp(payload) {
     if (this.settings === void 0) throw new ClientModeError("SETTINGS_UNAVAILABLE", "DSH user settings are unavailable in this profile.");
@@ -128498,17 +129269,21 @@ var PluginControlRuntime = class {
       claude: []
     };
     const defaultArgs = defaultArgsMap[backend] ?? ["acp"];
-    const current = resolveConfig(this.settings.get());
-    const existing = current.acp?.backends.some((item) => item.id === backend);
-    const backends = existing ? (current.acp?.backends ?? []).map((item) => item.id === backend ? { ...item, command: detected, enabled: true } : item) : [...current.acp?.backends ?? [], { id: backend, command: detected, enabled: true, args: defaultArgs }];
-    await this.settings.replace({
-      ...editableConfig(current),
-      ...backend === "cursor" ? { cursor: { ...current.cursor, binary: detected, enabled: true } } : {},
-      ...backend === "codex" ? { codex: { ...current.codex, binary: detected, enabled: true } } : {},
-      acp: { enabled: true, backends }
+    const settings = this.settings;
+    await this.changeProfile(async () => {
+      const current = resolveConfig(settings.get());
+      const existing = current.acp?.backends.some((item) => item.id === backend);
+      const backends = existing ? (current.acp?.backends ?? []).map((item) => item.id === backend ? { ...item, command: detected, enabled: true } : item) : [...current.acp?.backends ?? [], { id: backend, command: detected, enabled: true, args: defaultArgs }];
+      await settings.replace({
+        ...editableConfig(current),
+        ...backend === "cursor" ? { cursor: { ...current.cursor, binary: detected, enabled: true } } : {},
+        ...backend === "codex" ? { codex: { ...current.codex, binary: detected, enabled: true } } : {},
+        acp: { enabled: true, backends }
+      });
+      this.invalidateSettingsView();
+      await this.host?.setAgentBackends?.(resolveConfig(settings.get()));
     });
-    await this.host?.setAgentBackends?.(resolveConfig(this.settings.get()));
-    const view = await this.settingsView();
+    const view = await this.refreshSettingsView();
     return {
       ...view,
       applies: "live",
@@ -128541,11 +129316,11 @@ var PluginControlRuntime = class {
     });
   }
   logout() {
-    if (this.logoutFlight !== void 0) return this.logoutFlight;
-    const task = this.clearAuthorization();
-    this.logoutFlight = task;
+    if (this.logoutFlight?.joinable) return this.logoutFlight.task;
+    const task = this.changeProfile(() => this.clearAuthorization());
+    this.logoutFlight = { task, joinable: true };
     void task.finally(() => {
-      if (this.logoutFlight === task) this.logoutFlight = void 0;
+      if (this.logoutFlight?.task === task) this.logoutFlight = void 0;
     }).catch(() => void 0);
     return task;
   }
@@ -128579,7 +129354,7 @@ var PluginControlRuntime = class {
     if (this.client !== void 0 && !this.host?.hostStatus?.()?.pairingHostOnly) {
       await this.client.syncIdentityIfStarted?.();
     }
-    return this.settingsView();
+    return this.refreshSettingsView();
   }
   async persistHostControlEnabled(enabled, options) {
     this.config.hostControl = { enabled };
@@ -128592,14 +129367,15 @@ var PluginControlRuntime = class {
     const current = resolveConfig(this.settings.get());
     if (options?.onlyIfChanged && (current.hostControl?.enabled ?? true) === enabled) return;
     await this.settings.replace(editableConfig({ ...current, hostControl: { enabled } }));
+    this.invalidateSettingsView();
   }
   modelShareBinding() {
-    const binding = this.modelShare?.();
-    if (binding === void 0) {
+    const binding2 = this.modelShare?.();
+    if (binding2 === void 0) {
       throw new ClientModeError("SETTINGS_UNAVAILABLE", "Model sharing is unavailable on this Host.");
     }
     if (!this.storageAvailable && this.startupFailure instanceof Error) throw this.startupFailure;
-    return binding;
+    return binding2;
   }
   /** Collect the device roster without letting an authorization failure break the page. */
   /**
@@ -128678,11 +129454,11 @@ var PluginControlRuntime = class {
     if (value.hostId !== void 0 && (typeof value.hostId !== "string" || value.hostId.length > 256)) {
       throw new ClientModeError("INVALID_MESSAGE", "Invalid Host device id.");
     }
-    const binding = this.modelShareBinding();
+    const binding2 = this.modelShareBinding();
     const client = this.client;
-    const policy = await binding.store.read();
+    const policy = await binding2.store.read();
     const entries = await Promise.all(Object.entries(policy.borrower.sources).filter(([, source]) => source.enabled).map(async ([hostId]) => [hostId, await client?.modelShareConnection(hostId, value.hostId === hostId) ?? { connected: false, transport: "Disconnected" }]));
-    if (this.client !== client || this.modelShareBinding().store !== binding.store) return {};
+    if (this.client !== client || this.modelShareBinding().store !== binding2.store) return {};
     return Object.fromEntries(entries);
   }
   async modelShareGet() {
@@ -128704,28 +129480,28 @@ var PluginControlRuntime = class {
    * switch off and on, which is what users did before.
    */
   async modelShareResync() {
-    const binding = this.modelShareBinding();
-    await binding.resync?.();
+    const binding2 = this.modelShareBinding();
+    await binding2.resync?.();
     return await this.modelShareGet();
   }
   async modelShareSet(payload) {
-    const binding = this.modelShareBinding();
+    const binding2 = this.modelShareBinding();
     const raw = record12(payload);
     if (raw.store === void 0 || raw.expected === void 0) {
       throw new ClientModeError("INVALID_MESSAGE", "The model sharing update requires the previous settings.");
     }
-    const next = await binding.store.replaceIfUnchanged(normalizeStore(raw.store), normalizeStore(raw.expected));
+    const next = await binding2.store.replaceIfUnchanged(normalizeStore(raw.store), normalizeStore(raw.expected));
     if (next === void 0) throw new ClientModeError("SETTINGS_CONFLICT", "Model sharing settings changed; reload them and try again.");
     try {
-      binding.applyPolicy?.(next.host);
+      binding2.applyPolicy?.(next.host);
     } catch {
     }
-    await binding.resync?.();
+    await binding2.resync?.();
     return {
       store: next,
       peers: await this.modelSharePeers(next),
-      localProviders: await this.modelShareCatalog(binding.llm),
-      borrowerDiagnostics: this.modelShareDiagnostics(binding.describe),
+      localProviders: await this.modelShareCatalog(binding2.llm),
+      borrowerDiagnostics: this.modelShareDiagnostics(binding2.describe),
       writable: this.settings !== void 0
     };
   }
@@ -128750,7 +129526,62 @@ var PluginControlRuntime = class {
       return editableConfig(this.config);
     }
   }
-  async settingsView() {
+  invalidateSettingsView() {
+    this.settingsViewFlight = void 0;
+    this.invalidateBackendAvailability();
+  }
+  refreshSettingsView() {
+    this.invalidateSettingsView();
+    return this.settingsView();
+  }
+  settingsView(refreshBackend) {
+    if (refreshBackend === void 0 && this.settingsViewFlight !== void 0) return this.settingsViewFlight;
+    const flight = this.buildSettingsView(refreshBackend);
+    this.settingsViewFlight = flight;
+    const settle2 = () => {
+      if (this.settingsViewFlight === flight) this.settingsViewFlight = void 0;
+    };
+    void flight.then(settle2, settle2);
+    return flight;
+  }
+  async checkAcp(payload) {
+    const backend = record12(payload).backend;
+    if (typeof backend !== "string" || backend.trim() === "") {
+      throw new ClientModeError("INVALID_MESSAGE", "A backend id is required.");
+    }
+    if (!(this.currentEditableConfig().acp?.backends ?? []).some((item) => item.id === backend)) {
+      throw new ClientModeError("INVALID_MESSAGE", "The requested backend is not configured.");
+    }
+    return this.settingsView(backend);
+  }
+  backendAvailability(backend, command2, refresh = false) {
+    const key = `${backend}\0${command2}`;
+    if (!refresh) {
+      const cached2 = this.availabilityCache.get(key);
+      if (cached2 !== void 0 && cached2.expiresAt > Date.now()) return Promise.resolve(cached2.available);
+      const inFlight = this.availabilityFlights.get(key);
+      if (inFlight !== void 0) return inFlight;
+    }
+    const probe = backendCommandAvailableAsync(backend, command2).then((available) => {
+      if (this.availabilityFlights.get(key) === probe) {
+        this.availabilityCache.set(key, { available, expiresAt: Date.now() + BACKEND_AVAILABILITY_TTL_MS });
+      }
+      return available;
+    });
+    this.availabilityFlights.set(key, probe);
+    const settle2 = () => {
+      if (this.availabilityFlights.get(key) === probe) {
+        this.availabilityFlights.delete(key);
+      }
+    };
+    void probe.then(settle2, settle2);
+    return probe;
+  }
+  invalidateBackendAvailability() {
+    this.availabilityCache.clear();
+    this.availabilityFlights.clear();
+  }
+  async buildSettingsView(refreshBackend) {
     const config2 = this.currentEditableConfig();
     const associations = await this.associations(config2);
     const role2 = config2.role === "client" ? "client" : "host";
@@ -128759,7 +129590,7 @@ var PluginControlRuntime = class {
     const acpAvailabilityEntries = await Promise.all(
       (config2.acp?.backends ?? []).map(async (item) => [
         item.id,
-        await backendCommandAvailableAsync(item.id, item.command ?? "")
+        await this.backendAvailability(item.id, item.command ?? "", refreshBackend === item.id)
       ])
     );
     return {
@@ -128768,6 +129599,7 @@ var PluginControlRuntime = class {
       writable: this.settings !== void 0,
       applies: "restart",
       associations,
+      remoteRpcPlugins: this.host?.remoteRpcPlugins?.() ?? [],
       acpAvailability: Object.fromEntries(acpAvailabilityEntries),
       ...acpDiagnostics === void 0 || Object.keys(acpDiagnostics).length === 0 ? {} : { acpDiagnostics },
       ...association === void 0 ? {} : { association },
@@ -128830,10 +129662,12 @@ var PluginControlRuntime = class {
   statusResult(result) {
     const merged = withUpdate(result, this.updates?.snapshot());
     if (!merged.ok || !isRecord29(merged.value)) return merged;
+    const config2 = this.currentEditableConfig();
     const value = {
       ...merged.value,
-      remoteToolsEnabled: this.currentEditableConfig().remoteTools?.enabled !== false,
-      taskNotificationsEnabled: this.currentEditableConfig().notifications?.enabled !== false
+      remoteToolsEnabled: config2.remoteTools?.enabled !== false,
+      taskNotificationsEnabled: config2.notifications?.enabled !== false,
+      sidebarEntry: config2.sidebar?.entry ?? DEFAULT_SIDEBAR_ENTRY
     };
     if (value.mode === "local") {
       const attention = this.host?.localAttentionSnapshot?.();
@@ -128863,9 +129697,9 @@ var PluginControlRuntime = class {
     };
   }
 };
-async function backendCommandAvailableAsync(backend, command) {
-  if (!command || typeof command !== "string" || command.trim().length === 0) return false;
-  const trimmed = command.trim();
+async function backendCommandAvailableAsync(backend, command2) {
+  if (!command2 || typeof command2 !== "string" || command2.trim().length === 0) return false;
+  const trimmed = command2.trim();
   if (await defaultCheckExecutableAsync(trimmed)) return true;
   const candidates = backend === "codex" ? await codexBinaryCandidatesAsync(trimmed) : backend === "cursor" || backend === "antigravity" || backend === "opencode" || backend === "kimi" || backend === "copilot" ? cursorBinaryCandidates(trimmed) : [trimmed];
   for (const candidate of candidates) {
@@ -128874,8 +129708,8 @@ async function backendCommandAvailableAsync(backend, command) {
   }
   return false;
 }
-function hasPathSeparator(command) {
-  return command.includes("/") || command.includes("\\");
+function hasPathSeparator(command2) {
+  return command2.includes("/") || command2.includes("\\");
 }
 function isStorageUnavailableFailure(error62) {
   return error62 instanceof IdentityInvalidError && (error62.code === "STORAGE_CONFLICT" || error62.code === "IDENTITY_LOCKED");
@@ -128886,6 +129720,8 @@ function editableConfig(config2) {
     role: config2.role,
     ...config2.serverUrl === void 0 ? {} : { serverUrl: config2.serverUrl },
     httpServerAllowlist: config2.httpServerAllowlist,
+    remoteRpcAllowlist: config2.remoteRpcAllowlist,
+    remoteRpcPluginGrants: config2.remoteRpcPluginGrants,
     terminal: config2.terminal,
     hive: config2.hive,
     remoteTools: config2.remoteTools,
@@ -130842,7 +131678,7 @@ var ConnectionController = class {
     this.logger?.info("peer connection disconnected", {
       peerDeviceId: shortId2(connection.channel.peerDeviceId),
       connectionId: shortId2(connection.channel.security.connectionId),
-      code: code ?? "closed",
+      code: code === void 0 ? "closed" : safeControlLogCode(code),
       closedBy: detail?.closedBy ?? "host",
       ...detail?.retryable === void 0 ? {} : { retryable: detail.retryable }
     });
@@ -130874,6 +131710,21 @@ function extractEndpoint(message) {
 }
 function isRecord30(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+var ALLOWED_CONTROL_LOG_CODES = /* @__PURE__ */ new Set([
+  ...errorCodes,
+  "REQUEST_REJECTED",
+  "IDENTITY_INVALID",
+  "IDENTITY_LOCKED",
+  "STORAGE_CONFLICT",
+  "SERVER_CREDENTIALS_INVALID",
+  "SERVER_CREDENTIALS_BUSY",
+  "SERVER_CREDENTIALS_LOCK_DIRECTORY",
+  "SERVER_CREDENTIALS_LOCK_UNSUPPORTED",
+  "CREDENTIALS_REFRESHED"
+]);
+function safeControlLogCode(code, fallback = "CONNECTION_FAILED") {
+  return ALLOWED_CONTROL_LOG_CODES.has(code) ? code : fallback;
 }
 function shortId2(value) {
   return value.length <= 12 ? value : `${value.slice(0, 8)}\u2026${value.slice(-4)}`;
@@ -131402,7 +132253,7 @@ function collectUploadCapabilities(deps, hostCapabilities) {
 }
 function collectGatewayCapabilities(deps, hostCapabilities) {
   const remoteAvailable = hostCapabilities.includes("harness.remote.v1") || hostCapabilities.includes("harness.remote.v3");
-  const extras = ["remote.history.compact.v1"];
+  const extras = ["remote.history.compact.v1", "remote.history.filter-tools.v1"];
   if (deps.enableLargeSecureMessages) extras.push(LARGE_SECURE_MESSAGES_CAPABILITY);
   if (deps.harnessRemote !== void 0 && remoteAvailable) extras.push("harness.remote.stream.transfer.v1", "harness.remote.core03.v1");
   if (remoteAvailable && deps.harnessRemote?.supportsBinaryWorkspaceRead()) {
@@ -131469,7 +132320,6 @@ async function describeTransport(deps, params) {
 // packages/plugin/src/rpc-router/routes-transport.ts
 var dshWebOpenSchema = external_exports.object({ port: external_exports.number().int().min(1024).max(65535).optional() }).strict();
 var secureNegotiateSchema = external_exports.object({ maxMessageBytes: external_exports.literal(NEGOTIATED_SECURE_MESSAGE_BYTES) }).strict();
-var historyConfigureSchema = external_exports.object({ compact: external_exports.boolean() }).strict();
 function requireTransportUpgrade(deps) {
   return requireFeature(
     deps.transportUpgrade,
@@ -131487,11 +132337,13 @@ function buildTransportRoutes(deps) {
       return { maxMessageBytes: NEGOTIATED_SECURE_MESSAGE_BYTES };
     }],
     ["remote.history.configure", (params) => {
-      const { compact } = historyConfigureSchema.parse(params);
+      const mode2 = historyConfigureSchema.parse(params);
       for (const bridge of [deps.harnessRemote, deps.codex, deps.acp]) {
-        if (bridge !== void 0) bridge.compactHistoryEnabled = compact;
+        if (bridge === void 0) continue;
+        bridge.compactHistoryEnabled = mode2.compact;
+        bridge.filterHistoryTools = "filterTools" in mode2;
       }
-      return { compact };
+      return mode2;
     }],
     ["dsh.web.open", (params) => {
       const { port } = dshWebOpenSchema.parse(params);
@@ -131633,6 +132485,9 @@ function errorResponse2(requestId2, error62) {
   );
 }
 
+// packages/plugin/src/server-connection.ts
+import { createHash as createHash11 } from "node:crypto";
+
 // packages/plugin/src/node-websocket.ts
 import { Agent as HttpAgent } from "node:http";
 import { Agent as HttpsAgent } from "node:https";
@@ -131683,7 +132538,7 @@ function resolveWebRtcNegotiateTimeoutMs(hint) {
   return Math.min(MAX_WEBRTC_NEGOTIATE_TIMEOUT_MS, Math.max(MIN_WEBRTC_NEGOTIATE_TIMEOUT_MS, hint));
 }
 var HostServerConnection = class {
-  constructor(config2, identity3, identities, api, connections, logger2, createWebSocket = (url2) => createNodeWebSocket(url2), rtcFactoryProvider, hostCapabilities = () => [], harnessVersion, onOnline) {
+  constructor(config2, identity3, identities, api, connections, logger2, createWebSocket = (url2) => createNodeWebSocket(url2), rtcFactoryProvider, hostCapabilities = () => [], harnessVersion, onOnline, credentialRenewalPollMs = CREDENTIAL_RENEWAL_POLL_MS) {
     this.config = config2;
     this.identity = identity3;
     this.identities = identities;
@@ -131695,6 +132550,7 @@ var HostServerConnection = class {
     this.hostCapabilities = hostCapabilities;
     this.harnessVersion = harnessVersion;
     this.onOnline = onOnline;
+    this.credentialRenewalPollMs = credentialRenewalPollMs;
   }
   socket;
   forceCloseSocket;
@@ -131707,6 +132563,8 @@ var HostServerConnection = class {
   lastActiveAt;
   reconnectRequested = false;
   resumeQueued = false;
+  awaitingCredentialRenewal = false;
+  failedCredentialRevision;
   authRecoveryAttempted = false;
   rtcFactory;
   negotiatedCapabilities = ["transport.relay"];
@@ -131733,7 +132591,7 @@ var HostServerConnection = class {
     this.resumeQueued = true;
     void this.running.finally(() => {
       this.resumeQueued = false;
-      if (!this.stopped) this.start();
+      if (!this.stopped && this.terminalError !== "CONNECTION_REPLACED") this.start();
     });
   }
   async stop() {
@@ -131761,7 +132619,7 @@ var HostServerConnection = class {
     try {
       this.sendControl("host.attention.signal", { digest: validated });
     } catch (error62) {
-      this.logger.debug("host attention signal skipped", { code: errorCode4(error62) });
+      this.logger.debug("host attention signal skipped", { code: safeControlLogCode2(errorCode4(error62)) });
     }
   }
   recoveryExpiresAt() {
@@ -131778,7 +132636,7 @@ var HostServerConnection = class {
     return this.lastActiveAt;
   }
   isReconnecting() {
-    return !this.online && !this.stopped && this.running !== void 0;
+    return !this.online && !this.stopped && this.running !== void 0 && !this.awaitingCredentialRenewal;
   }
   reconnect() {
     this.online = false;
@@ -131800,16 +132658,19 @@ var HostServerConnection = class {
   }
   async run() {
     this.authRecoveryAttempted = false;
+    let retryAfterDisconnect = false;
     while (!this.stopped) {
       try {
-        await this.connectOnce();
+        await this.connectOnce(retryAfterDisconnect);
+        retryAfterDisconnect = !this.reconnectRequested;
       } catch (error62) {
+        retryAfterDisconnect = false;
         if (this.stopped) return;
         const code = errorCode4(error62);
         if (code === "CREDENTIALS_REFRESHED") continue;
         this.terminalError = code;
         this.logger.warn("server control connection failed", {
-          code,
+          code: safeControlLogCode2(code, error62 instanceof ControlConnectionError ? error62.closeCode : void 0),
           retryable: isRetryable(error62),
           ...error62 instanceof ServerApiError && error62.phase !== void 0 ? { phase: error62.phase } : {},
           ...error62 instanceof ServerApiError && error62.status !== void 0 ? { status: error62.status } : {},
@@ -131826,6 +132687,15 @@ var HostServerConnection = class {
         }
         if (TERMINAL_AUTH_ERRORS.has(code) || code === "UNSUPPORTED_VERSION" || code === "SERVER_CREDENTIALS_LOCK_DIRECTORY" || code === "SERVER_CREDENTIALS_LOCK_UNSUPPORTED") {
           await this.dropTunnels();
+          if (code === "CONNECTION_REPLACED") {
+            this.reconnectRequested = false;
+            return;
+          }
+          if (this.config.reconnect.enabled && (code === "ACCOUNT_AUTH_REQUIRED" || code === "AUTH_INVALID" || code === "TOKEN_EXPIRED") && await this.waitForCredentialRenewal(this.failedCredentialRevision)) continue;
+          if (!this.stopped && this.reconnectRequested) {
+            this.reconnectRequested = false;
+            continue;
+          }
           return;
         }
         if (!this.config.reconnect.enabled) return;
@@ -131838,17 +132708,22 @@ var HostServerConnection = class {
       if (!this.config.reconnect.enabled) return;
       await this.waitBeforeRetry();
       if (this.reconnectRequested) {
+        retryAfterDisconnect = false;
         this.reconnectRequested = false;
         continue;
       }
     }
   }
-  async connectOnce() {
-    const gatewayBaseUrl = await this.api.discoverHostGateway(this.identity) ?? this.api.baseUrl;
+  async connectOnce(retryAfterDisconnect) {
+    this.failedCredentialRevision = await this.readStoredAuthorizationRevision();
+    const route = await this.api.discoverHostGateway(this.identity);
+    const gatewayBaseUrl = route?.origin ?? this.api.baseUrl;
     if (this.stopped) return;
+    const retryCached = retryAfterDisconnect && route?.source === "cache" && gatewayBaseUrl === this.gatewayBaseUrl;
     if (this.gatewayBaseUrl !== void 0 && gatewayBaseUrl !== this.gatewayBaseUrl) await this.dropTunnels();
     this.gatewayBaseUrl = gatewayBaseUrl;
     const credentials = await this.api.authenticate(this.identity);
+    this.failedCredentialRevision = { captured: true, revision: credentialGeneration(credentials) };
     if (this.stopped) return;
     const offeredCapabilities = this.rtcFactoryProvider === void 0 || this.config.forceRelay ? [RELAY_RESUME_CAPABILITY, ATTENTION_SIGNAL_CAPABILITY, "transport.relay", "transport.relay.attach", ...this.hostCapabilities()] : [WEBRTC_RESUME_CAPABILITY, RELAY_RESUME_CAPABILITY, ATTENTION_SIGNAL_CAPABILITY, "transport.lan", "transport.p2p", "transport.turn", "transport.relay", "transport.relay.attach", ...this.hostCapabilities()];
     const recoveryTickets = [...this.tunnels.values()].flatMap((tunnel) => tunnel.lease?.recoveryTicket() ?? []).slice(0, 64);
@@ -131915,7 +132790,7 @@ var HostServerConnection = class {
         }
         const preserve = this.config.reconnect.enabled && !this.stopped && !this.reconnectRequested && (error62 === void 0 ? retainOnClose : isRetryable(error62)) && !invalidControl && !TERMINAL_AUTH_ERRORS.has(this.terminalError ?? "") && [...this.tunnels.values()].some((tunnel) => tunnel.lease?.canDetach());
         const cleanup = preserve ? Promise.all([...this.tunnels.values()].filter((tunnel) => !tunnel.lease?.canDetach()).map((tunnel) => this.dropTunnel(tunnel.connectionId))) : this.dropTunnels();
-        const invalidate = reroute || !acknowledged && !this.stopped && error62 !== void 0 ? this.api.forgetHostGateway() : Promise.resolve();
+        const invalidate = reroute || !acknowledged && !this.stopped && isGatewayHandshakeFailure(error62) ? this.api.forgetHostGateway() : Promise.resolve();
         void Promise.allSettled([invalidate, cleanup]).finally(() => error62 === void 0 ? resolve13() : reject(error62));
       };
       let forceDrainWake;
@@ -132024,7 +132899,7 @@ var HostServerConnection = class {
             if (acknowledged) {
               const safeClose2 = safeCloseCode(event2.code);
               this.logger.info("server control connection closed", {
-                code: safeControlLogCode(socketError ?? closeCode(event2.code), event2.code),
+                code: safeControlLogCode2(socketError ?? closeCode(event2.code), event2.code),
                 ...safeClose2 === void 0 ? {} : { closeCode: safeClose2 },
                 reason: classifyControlCloseReason(event2.code, event2.reason, socketError, lastSocketErrorReason),
                 ...sessionId === void 0 ? {} : { connectionSessionId: sessionId },
@@ -132046,7 +132921,7 @@ var HostServerConnection = class {
           if (acknowledged) {
             if (this.terminalError === void 0) this.terminalError = finalCode;
             this.logger.info("server control connection closed", {
-              code: safeControlLogCode(finalCode, event2.code),
+              code: safeControlLogCode2(finalCode, event2.code),
               ...safeClose === void 0 ? {} : { closeCode: safeClose },
               reason: closeReason,
               ...sessionId === void 0 ? {} : { connectionSessionId: sessionId },
@@ -132094,7 +132969,7 @@ var HostServerConnection = class {
         }, timeoutMs);
         livenessTimer.unref?.();
       };
-      upgradeTimer = setTimeout(() => closeSocket(4001, "upgrade timeout"), 3e4);
+      upgradeTimer = setTimeout(() => closeSocket(4001, "upgrade timeout"), retryCached ? 1e4 : 3e4);
       upgradeTimer.unref?.();
       socket.onopen = () => {
         if (settled || closing || this.socket !== socket) return;
@@ -132150,7 +133025,7 @@ var HostServerConnection = class {
             }
             acknowledged = true;
             onlineAt = Date.now();
-            sessionId = shortId3(payload.connectionSessionId);
+            sessionId = sessionIdDigest(payload.connectionSessionId);
             clearTimeout(helloTimer);
             armLiveness();
             if (this.rtcFactory === void 0 && this.rtcFactoryProvider !== void 0 && !this.config.forceRelay) {
@@ -132166,7 +133041,7 @@ var HostServerConnection = class {
             this.terminalError = void 0;
             this.logger.info("server control connection online", {
               serverVersion: payload.serverVersion,
-              connectionSessionId: shortId3(payload.connectionSessionId)
+              connectionSessionId: sessionId
             });
             for (const tunnel of this.tunnels.values()) tunnel.lease?.tick(true);
             this.onOnline?.();
@@ -132183,7 +133058,7 @@ var HostServerConnection = class {
           const code = errorCode4(error62);
           this.terminalError = code;
           this.logger.error("server control frame failed", {
-            code,
+            code: safeControlLogCode2(code),
             reason: diagnosticReason2(error62)
           });
           closeSocket(4008, "invalid control frame");
@@ -132207,7 +133082,7 @@ var HostServerConnection = class {
     }).catch(async (error62) => {
       if (!this.stopped && errorCode4(error62) === "DEVICE_REVOKED") {
         const cleared = await this.api.clearAuthorization(credentials).catch((clearError) => {
-          this.logger.error("failed to clear revoked Host authorization", { code: errorCode4(clearError) });
+          this.logger.error("failed to clear revoked Host authorization", { code: safeControlLogCode2(errorCode4(clearError)) });
         });
         if (cleared === false) {
           this.terminalError = void 0;
@@ -132277,29 +133152,29 @@ var HostServerConnection = class {
           retryable: payload.retryable
         });
         const fields = {
-          code: payload.code,
+          code: safeControlLogCode2(payload.code),
           connectionId: shortId3(payload.connectionId),
           retryable: payload.retryable
         };
         if (payload.retryable) this.logger.info("server closed a remote connection", fields);
         else this.logger.warn("server closed a remote connection", fields);
       } else if (payload.code === "AUTH_INVALID" || payload.code === "TOKEN_EXPIRED") {
-        this.logger.warn("server returned a control error", { code: payload.code, retryable: payload.retryable });
+        this.logger.warn("server returned a control error", { code: safeControlLogCode2(payload.code), retryable: payload.retryable });
         if (this.forceCloseSocket) this.forceCloseSocket(4002, payload.code);
         else this.socket?.close(4002, payload.code);
       } else if (payload.code === "UNSUPPORTED_VERSION") {
         this.terminalError = payload.code;
-        this.logger.warn("server returned a control error", { code: payload.code, retryable: payload.retryable });
+        this.logger.warn("server returned a control error", { code: safeControlLogCode2(payload.code), retryable: payload.retryable });
         if (this.forceCloseSocket) this.forceCloseSocket(4011, "unsupported version");
         else this.socket?.close(4011, "unsupported version");
       } else if (payload.code === "CONNECTION_REPLACED") {
         this.terminalError = payload.code;
-        this.logger.warn("server returned a control error", { code: payload.code, retryable: payload.retryable });
+        this.logger.warn("server returned a control error", { code: safeControlLogCode2(payload.code), retryable: payload.retryable });
         if (this.forceCloseSocket) this.forceCloseSocket(4003, "connection replaced");
         else this.socket?.close(4003, "connection replaced");
       } else {
         this.terminalError = payload.code;
-        this.logger.warn("server returned a control error", { code: payload.code, retryable: payload.retryable });
+        this.logger.warn("server returned a control error", { code: safeControlLogCode2(payload.code), retryable: payload.retryable });
       }
       return;
     }
@@ -133114,6 +133989,93 @@ var HostServerConnection = class {
       tunnel.noise.destroy();
     }
   }
+  async readStoredAuthorizationRevision() {
+    if (typeof this.api.storedAuthorizationRevision !== "function") return { captured: false };
+    try {
+      return { captured: true, revision: await this.api.storedAuthorizationRevision() };
+    } catch {
+      return { captured: false };
+    }
+  }
+  /** Wait for a new authorization without replaying a rejected credential. */
+  async waitForCredentialRenewal(captured) {
+    if (typeof this.api.hasUsableStoredAuthorization !== "function") return false;
+    const revisionProbe = typeof this.api.storedAuthorizationRevision === "function" ? this.api.storedAuthorizationRevision.bind(this.api) : void 0;
+    let initialRevision = captured?.captured === true ? captured.revision : void 0;
+    if (captured?.captured !== true && revisionProbe !== void 0) {
+      try {
+        initialRevision = await revisionProbe();
+      } catch {
+        initialRevision = void 0;
+      }
+    }
+    this.awaitingCredentialRenewal = true;
+    try {
+      return await new Promise((resolve13) => {
+        let settled = false;
+        let timer2;
+        const finish = (renewed) => {
+          if (settled) return;
+          settled = true;
+          if (timer2 !== void 0) {
+            clearTimeout(timer2);
+            timer2 = void 0;
+          }
+          if (this.retryWake === wake) this.retryWake = void 0;
+          resolve13(renewed);
+        };
+        const check2 = async () => {
+          if (settled) return;
+          if (this.stopped || this.reconnectRequested) {
+            finish(false);
+            return;
+          }
+          let usable = false;
+          try {
+            usable = await this.api.hasUsableStoredAuthorization();
+          } catch {
+            usable = false;
+          }
+          if (usable && revisionProbe !== void 0) {
+            try {
+              const currentRevision = await revisionProbe();
+              usable = initialRevision === void 0 ? currentRevision !== void 0 : currentRevision !== initialRevision;
+            } catch {
+              usable = false;
+            }
+          }
+          if (settled) return;
+          if (usable) {
+            this.api.resetCachedCredentials?.();
+            this.terminalError = void 0;
+            finish(true);
+            return;
+          }
+          if (this.stopped || this.reconnectRequested) {
+            finish(false);
+            return;
+          }
+          timer2 = setTimeout(() => {
+            timer2 = void 0;
+            void check2();
+          }, this.credentialRenewalPollMs);
+          timer2.unref?.();
+        };
+        const wake = () => {
+          if (timer2 !== void 0) {
+            clearTimeout(timer2);
+            timer2 = void 0;
+          }
+          if (this.stopped || this.reconnectRequested) finish(false);
+          else void check2();
+        };
+        this.retryWake = wake;
+        void check2();
+      });
+    } finally {
+      this.awaitingCredentialRenewal = false;
+    }
+  }
   waitBeforeRetry() {
     const delay2 = Math.round(Math.random() * this.config.reconnect.maxDelayMs);
     this.logger.debug("server control reconnect scheduled", { delayMs: delay2 });
@@ -133129,6 +134091,7 @@ var HostServerConnection = class {
     });
   }
 };
+var CREDENTIAL_RENEWAL_POLL_MS = 5e3;
 var TERMINAL_AUTH_ERRORS = /* @__PURE__ */ new Set([
   "CONNECTION_REPLACED",
   "ACCOUNT_AUTH_REQUIRED",
@@ -133368,6 +134331,13 @@ var ControlConnectionError = class extends Error {
   closeCode;
   reason;
 };
+function isGatewayHandshakeFailure(error62) {
+  if (!(error62 instanceof ControlConnectionError) || error62.code !== "CONNECTION_FAILED") return false;
+  if (error62.phase === "ws_upgrade" && error62.reason?.startsWith("http_")) {
+    return error62.reason !== "http_429" && error62.reason !== "http_401" && error62.reason !== "http_403";
+  }
+  return (error62.phase === "ws_upgrade" || error62.phase === "ws_hello") && error62.closeCode !== 4008 && error62.closeCode !== 4012;
+}
 var KNOWN_CONTROL_CLOSE_REASONS = {
   "server shutdown": "server_shutdown",
   "heartbeat timeout": "heartbeat_timeout",
@@ -133389,13 +134359,15 @@ var KNOWN_CONTROL_CLOSE_REASONS = {
   MEMBERSHIP_REQUIRED: "membership_required"
 };
 var SAFE_SOCKET_ERROR_CODE_RE = /^(?:E[A-Z0-9_]{2,31}|ERR_TLS_[A-Z0-9_]{2,40}|CERT_[A-Z0-9_]{2,40}|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|UNABLE_TO_VERIFY_LEAF_SIGNATURE|UNABLE_TO_GET_ISSUER_CERT(?:_LOCALLY)?)$/;
-var SAFE_CONTROL_LOG_CODE_RE = /^[A-Z][A-Z0-9_]{2,63}$/;
 var UNEXPECTED_SERVER_RESPONSE_RE = /\bUnexpected server response:\s*([1-5]\d{2})\b/;
 function safeCloseCode(code) {
   return Number.isSafeInteger(code) && code >= 0 && code <= 65535 ? code : void 0;
 }
-function safeControlLogCode(code, wsCloseCode) {
-  return SAFE_CONTROL_LOG_CODE_RE.test(code) ? code : closeCode(wsCloseCode);
+function safeControlLogCode2(code, wsCloseCode) {
+  return safeControlLogCode(code, wsCloseCode === void 0 ? "CONNECTION_FAILED" : closeCode(wsCloseCode));
+}
+function sessionIdDigest(value) {
+  return createHash11("sha256").update(value).digest("hex").slice(0, 12);
 }
 function classifySocketErrorReason(event2) {
   const err5 = typeof event2 === "object" && event2 !== null && "error" in event2 ? event2.error : event2;
@@ -134444,6 +135416,10 @@ var SESSION_LIST_INVALIDATING_EVENTS = /* @__PURE__ */ new Set([
 ]);
 var core03Calls = [
   "actionCards/act",
+  "cuaAccess/animationsAvailable",
+  "cuaAccess/previewAvailable",
+  "cuaAccess/sessionAppIcon",
+  "userQuestions/holdTimeout",
   "goals/get",
   "mcpManager/probe",
   "mcpManager/restart",
@@ -134453,7 +135429,18 @@ var core03Calls = [
   "subagents/interruptByUser",
   "subagents/selectModelByUser"
 ];
-var core03Streams = ["mcpManager/watch", "sessionAutoResume/watch", "sessionStatus/follow"];
+var core03Streams = [
+  "cuaAccess/sessionApps",
+  "mcpManager/watch",
+  "sessionAutoResume/watch",
+  "sessionStatus/follow",
+  "userQuestions/watchTimeout"
+];
+function requiresLocalCuaConsent(frame) {
+  if (frame.event !== "user-questions/request" || !isRecord32(frame.request)) return false;
+  const questions = frame.request.questions;
+  return Array.isArray(questions) && questions.some((question) => isRecord32(question) && (question.id === "cua-app-access" || question.id === "cua-system-input"));
+}
 var HARNESS_REMOTE_ALLOWLIST = [
   ...core03Calls,
   ...core03Streams,
@@ -134641,7 +135628,7 @@ var PUBLIC_SCHEDULE_ERRORS = {
 };
 var allowedEndpoints = new Set(HARNESS_REMOTE_ALLOWLIST);
 var HarnessRemoteBridge = class {
-  constructor(gateway, publish, logger2, harnessVersion, terminal = new TerminalPolicy(() => false, "", /* @__PURE__ */ new Map()), codexWorkspace, resolveWorkspaceRoot, schedule, uploadAttachment, attachmentHostPath, forwardedEventsObserver, sessionListCache, turnDiff, workspaceReadTransport, readArchivedSessionIds, hive) {
+  constructor(gateway, publish, logger2, harnessVersion, terminal = new TerminalPolicy(() => false, "", /* @__PURE__ */ new Map()), codexWorkspace, resolveWorkspaceRoot, schedule, uploadAttachment, attachmentHostPath, forwardedEventsObserver, sessionListCache, turnDiff, workspaceReadTransport, readArchivedSessionIds, hive, additionalAllowedEndpoints, remoteSettingsEntryId) {
     this.gateway = gateway;
     this.publish = publish;
     this.logger = logger2;
@@ -134658,14 +135645,17 @@ var HarnessRemoteBridge = class {
     this.workspaceReadTransport = workspaceReadTransport;
     this.readArchivedSessionIds = readArchivedSessionIds;
     this.hive = hive;
+    this.additionalAllowedEndpoints = additionalAllowedEndpoints;
+    this.remoteSettingsEntryId = remoteSettingsEntryId;
     this.terminalCarrier = usesDuplexTerminal(harnessVersion) ? new TerminalCarrierCompat(gateway) : void 0;
   }
   compactHistoryEnabled = false;
+  filterHistoryTools = false;
   lifetime = new AbortController();
   workspaceDownloads = new WorkspaceDownloadPeer(
-    (endpoint, args) => this.call({ endpoint: `workspaceFiles/${endpoint}`, payload: { args } }, true),
+    (endpoint, args) => this.call({ endpoint: `workspaceFiles/${endpoint}`, payload: { args } }, true, { additional: false }),
     () => workspaceUploadMaxBytes(this.workspaceReadTransport?.mode?.(), this.workspaceReadTransport?.member?.()),
-    (office, args) => this.call({ endpoint: office + "/render", payload: { args: { ...args, priority: "foreground" } } }, true)
+    (office, args) => this.call({ endpoint: office + "/render", payload: { args: { ...args, priority: "foreground" } } }, true, { additional: false })
   );
   streams = /* @__PURE__ */ new Map();
   transfers = new PeerTransferStore({
@@ -134689,7 +135679,7 @@ var HarnessRemoteBridge = class {
     for (const stream of this.streams.values()) if (stream.hive) stream.controller.abort("hive-disabled");
     previous?.disable();
   }
-  async call(input4, binaryWorkspaceRead = false) {
+  async call(input4, binaryWorkspaceRead = false, options) {
     let params = callSchema2.parse(input4);
     if (params.archivedFilter !== void 0 && params.endpoint !== "session/list") {
       throw new RpcError("INVALID_MESSAGE", "archivedFilter is only supported for session/list.");
@@ -134701,6 +135691,12 @@ var HarnessRemoteBridge = class {
     if (this.hive && params.endpoint === "agentBackends/call") {
       this.lifetime.signal.throwIfAborted();
       return { ok: true, value: await this.hive.call(params.payload, this.logger) };
+    }
+    if (!binaryWorkspaceRead && options?.additional !== false && !allowedEndpoints.has(params.endpoint) && isAdditionalRemoteRpcEndpointAllowed(params.endpoint, this.additionalAllowedEndpoints?.())) {
+      const args = parseStrictArgsEnvelope(params.payload, "Invalid additional RPC arguments.");
+      this.lifetime.signal.throwIfAborted();
+      const signal2 = AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(DEFAULT_CALL_TIMEOUT_MS)]);
+      return this.gateway.dispatch(params.endpoint, { args }, signal2);
     }
     this.assertAllowed(params.endpoint);
     if (core03Streams.includes(params.endpoint)) throw new RpcError("METHOD_NOT_ALLOWED", "Use a stream for this endpoint.");
@@ -134743,7 +135739,7 @@ var HarnessRemoteBridge = class {
       if (typeof args.ns !== "string" || args.ns.length === 0) {
         throw new RpcError("INVALID_MESSAGE", "Invalid settings mutation request.");
       }
-      if (args.ns === "ds-harness-remote" || args.ns === "dsh-remote") {
+      if (args.ns === this.remoteSettingsEntryId || args.ns === "ds-harness-remote" || args.ns === "dsh-remote" || args.ns === "ds-remote") {
         throw new RpcError("PERMISSION_DENIED", "Remote access settings can only be changed locally on the Host.");
       }
       params = { ...params, payload: { args } };
@@ -134779,8 +135775,8 @@ var HarnessRemoteBridge = class {
     if (params.endpoint === "workspace/create") {
       const request2 = parseStrictRequestEnvelope(params.payload, "Invalid workspace creation request.");
       params = { ...params, payload: { args: { request: request2 } } };
-      const folder = typeof request2.path === "string" ? request2.path : "";
-      await ensureHostWorkspaceDirectory(folder);
+      const folder2 = typeof request2.path === "string" ? request2.path : "";
+      await ensureHostWorkspaceDirectory(folder2);
     }
     if (params.endpoint === "session/create") {
       const request2 = parseStrictRequestEnvelope(params.payload, "Invalid session creation request.");
@@ -134901,7 +135897,7 @@ var HarnessRemoteBridge = class {
       }
       const wireResult = normalizeWorkspaceBinaryResult2(
         params.endpoint,
-        this.compactHistoryEnabled && ["session/page", "session/events", "session/history", "subagent/history"].includes(params.endpoint) ? compactHistory(filteredResult) : filteredResult,
+        this.compactHistoryEnabled && ["session/page", "session/events", "session/history", "subagent/history"].includes(params.endpoint) ? compactHistory(filteredResult, this.filterHistoryTools && params.endpoint !== "session/events") : filteredResult,
         binaryWorkspaceRead
       );
       this.completeWorkspaceResponseGuard(params, wireResult)?.();
@@ -135033,7 +136029,7 @@ var HarnessRemoteBridge = class {
   async commitTransfer(input4) {
     const params = transferIdSchema3.parse(input4);
     const request2 = this.transfers.takeIncomingRequest(params.transferId, (raw) => callSchema2.parse(raw));
-    const response = await this.call(request2);
+    const response = await this.call(request2, false, { additional: false });
     return this.transfers.encodeResponse(params.transferId, response, this.completeWorkspaceResponseGuard(request2, response));
   }
   completeWorkspaceResponseGuard(request2, response) {
@@ -135061,7 +136057,7 @@ var HarnessRemoteBridge = class {
     if (!this.supportsBinaryWorkspaceRead()) throw new RpcError("FEATURE_NOT_SUPPORTED", "Binary workspace reads are unavailable.");
     const { payload } = external_exports.object({ payload: external_exports.object({ args: external_exports.record(external_exports.string(), external_exports.unknown()) }).strict() }).strict().parse(input4);
     if (!isCompleteWorkspaceRead2(payload.args)) throw new RpcError("INVALID_MESSAGE", "A complete workspace file read is required.");
-    const response = await this.call({ endpoint: "workspaceFiles/readBytes", payload }, true);
+    const response = await this.call({ endpoint: "workspaceFiles/readBytes", payload }, true, { additional: false });
     if (!response.ok) return { kind: "inline", response };
     if (!isJsonRecord(response.value)) throw new RpcError("INVALID_MESSAGE", "Invalid workspace binary result.");
     const { data: data2, ...metadata } = response.value;
@@ -135336,6 +136332,14 @@ var HarnessRemoteBridge = class {
           if (isRecord32(value) && value.type === "ready") {
             eventClientId = typeof value.clientId === "string" ? value.clientId : void 0;
           }
+          if (isRecord32(value) && value.type === "waterfall" && requiresLocalCuaConsent(value)) {
+            if (!eventClientId || typeof value.eventId !== "string") throw new RpcError("INVALID_MESSAGE", "Invalid Host question.");
+            const result = await this.gateway.dispatch("$events/result", {
+              args: { clientId: eventClientId, eventId: value.eventId, outcome: { kind: "next" } }
+            }, signal);
+            if (!result.ok) throw new RpcError("METHOD_NOT_ALLOWED", "Cannot delegate Host consent.");
+            continue;
+          }
           if (eventClientId && this.hive && isRecord32(value) && value.type === "waterfall" && await this.hive.consumeDshApproval(eventClientId, value, signal)) continue;
           if (this.sessionListCache !== void 0 && isRecord32(value) && value.type === "emit" && typeof value.event === "string" && SESSION_LIST_INVALIDATING_EVENTS.has(value.event)) {
             this.sessionListCache.invalidate();
@@ -135350,7 +136354,7 @@ var HarnessRemoteBridge = class {
         const frame = {
           streamId,
           hasValue: true,
-          ...value === void 0 ? {} : { value: historyFollow && this.compactHistoryEnabled && isCompactSnapshot(value) ? compactHistory(value) : value }
+          ...value === void 0 ? {} : { value: historyFollow && this.compactHistoryEnabled && isCompactSnapshot(value) ? compactHistory(value, this.filterHistoryTools) : value }
         };
         const eventMessage = createEvent("harness.remote.frame", frame);
         const encodedEvent = encodeMessage(eventMessage);
@@ -136446,13 +137450,13 @@ function matchesSignalReason(message, reason) {
 }
 function isCommandSuccess(result) {
   if (result.ok !== true || !isRecord33(result.value)) return false;
-  const command = isRecord33(result.value.result) ? result.value.result : void 0;
-  return command?.kind === "success";
+  const command2 = isRecord33(result.value.result) ? result.value.result : void 0;
+  return command2?.kind === "success";
 }
 function commandText2(result) {
   if (result.ok !== true || !isRecord33(result.value)) return void 0;
-  const command = isRecord33(result.value.result) ? result.value.result : void 0;
-  return typeof command?.text === "string" && command.text.trim() !== "" ? command.text : void 0;
+  const command2 = isRecord33(result.value.result) ? result.value.result : void 0;
+  return typeof command2?.text === "string" && command2.text.trim() !== "" ? command2.text : void 0;
 }
 function sanitizeMessage(message) {
   return message.length <= 2e3 ? message : `${message.slice(0, 2e3)}\u2026`;
@@ -136635,19 +137639,34 @@ var hiveData = external_exports.union([
 ]);
 var advertisement = external_exports.object({
   id: routingId,
+  // An advertised name is for display only. Ignore malformed names without
+  // dropping an otherwise valid host or changing how its identity is resolved.
+  name: external_exports.string().trim().min(1).max(128).regex(/^[^\p{Cc}\p{Cf}]+$/u).optional().catch(void 0),
   agents: external_exports.array(external_exports.object({ id: external_exports.string().max(64), label: external_exports.string().max(128).optional() })).max(128)
 });
 var HiveNeighbours = class {
-  constructor(self, invited, receive) {
+  constructor(self, invited, receive, index, disconnected) {
     this.self = self;
     this.invited = invited;
     this.receive = receive;
+    this.index = index;
+    this.disconnected = disconnected;
   }
   sources = /* @__PURE__ */ new Map();
   hosts = /* @__PURE__ */ new Map();
   next = 0;
   sequence = -1;
   outgoing = [];
+  close() {
+    for (const host of this.hosts.values()) this.disconnected?.(host.id);
+    this.hosts.clear();
+    this.sources.clear();
+  }
+  forget(node2) {
+    const host = this.hosts.get(node2);
+    if (host) this.disconnected?.(host.id);
+    this.hosts.delete(node2);
+  }
   queue(frame) {
     if (this.outgoing.length >= 256) throw new Error("hive-overflow");
     this.outgoing.push(frame);
@@ -136659,7 +137678,7 @@ var HiveNeighbours = class {
     if (this.sources.size >= 64 || Array.from(this.sources.values()).some((s) => s.node === node2 && s.room === room)) return;
     const ch = ++this.next;
     this.queue(["open", ch, node2 + (room ? "/t/" + room : "/hive"), {}]);
-    this.sources.set(ch, { node: node2, room, host: this.hosts.get(node2)?.id, position: 0, pending: /* @__PURE__ */ new Set() });
+    this.sources.set(ch, { node: node2, room, host: this.hosts.get(node2)?.id, position: 0, pending: /* @__PURE__ */ new Map() });
   }
   prune() {
     for (const [ch, source] of this.sources) {
@@ -136674,14 +137693,16 @@ var HiveNeighbours = class {
     const current = new Set(nodes.filter((n) => n !== this.self).slice(0, 16));
     for (const [ch, source] of this.sources) {
       if (current.has(source.node)) continue;
-      this.hosts.delete(source.node);
+      this.forget(source.node);
       this.sources.delete(ch);
       this.queue(["close", ch]);
     }
     for (const node2 of current) this.follow(node2);
   }
   lookup(id7, agent) {
-    return this.unique(id7)?.agents.find((a) => a.id === agent);
+    const host = this.unique(id7);
+    const match = host?.agents.find((a) => a.id === agent);
+    return match && { ...match, ...host?.name && { hostName: host.name } };
   }
   unique(id7) {
     const matches = Array.from(this.hosts.values()).filter((host) => host.id === id7);
@@ -136694,7 +137715,7 @@ var HiveNeighbours = class {
     const { node: node2, room } = source;
     if (entries === null) {
       this.sources.delete(ch);
-      if (!room) this.hosts.delete(node2);
+      if (!room) this.forget(node2);
       return;
     }
     if (first2?.epoch) {
@@ -136716,17 +137737,25 @@ var HiveNeighbours = class {
       if (row.here) {
         const parsed = advertisement.safeParse(row.here);
         if (!parsed.success || parsed.data.id === this.self || source.host && source.host !== parsed.data.id) {
-          this.hosts.delete(node2);
+          this.forget(node2);
           throw new Error("invalid-host");
         }
         source.host = parsed.data.id;
         this.hosts.set(node2, parsed.data);
       }
-      if (typeof row.room === "string" && row.room.length <= 64 && Array.isArray(row.nodes) && row.nodes.includes(this.self) && source.pending.size < 64) source.pending.add(row.room);
+      if (typeof row.room !== "string" || !routingId.safeParse(row.room).success || source.pending.size >= 64) continue;
+      const nodes = external_exports.array(routingId).max(17).safeParse(row.nodes);
+      if (nodes.success || row.deleted === true) {
+        source.pending.set(row.room, { nodes: nodes.data ?? [], deleted: row.deleted === true });
+      }
     }
     const host = this.hosts.get(node2);
-    if (!room && host) {
-      for (const id7 of source.pending) if (this.invited(id7, host.id)) this.follow(node2, id7);
+    if (!room && host && this.unique(host.id)) {
+      for (const [id7, { nodes, deleted }] of source.pending) {
+        const included = nodes.includes(this.self);
+        this.index?.(id7, host.id, included && nodes.includes(host.id), deleted);
+        if (included && this.invited(id7, host.id)) this.follow(node2, id7);
+      }
       source.pending.clear();
     }
     if (entries.length) this.queue(["ack", ch, source.epoch, source.position]);
@@ -136745,27 +137774,37 @@ var hiveIncoming = external_exports.array(external_exports.union([
   external_exports.tuple([external_exports.literal("ack"), hiveChannel, nodeName, hiveChannel]),
   external_exports.tuple([external_exports.literal("close"), hiveChannel])
 ])).min(1).max(256);
-function allowedHiveOnlyFeed(name2) {
-  const own2 = name2.slice(name2.indexOf("/") + 1);
+function allowedHiveOnlyFeed(id7, name2) {
+  if (!name2.startsWith(id7 + "/")) return false;
+  const own2 = name2.slice(id7.length + 1);
   return own2 === "hive" || own2 === "talk" || own2.startsWith("t/") || own2.startsWith("to/");
 }
 var HiveFeeds = class {
   constructor(invited = () => false, result = () => {
-  }) {
+  }, index, disconnected) {
     this.invited = invited;
     this.result = result;
+    this.index = index;
+    this.disconnected = disconnected;
   }
   id = hiveId();
   boot = hiveId();
   feeds = /* @__PURE__ */ new Map();
   links = /* @__PURE__ */ new Map();
+  // A connection has one direct subscriber. Forwarded node names are not
+  // identities, and cannot promote themselves by omitting the restriction.
+  directNode;
   sequence = 0;
-  remoteAgent(host, agent) {
+  findRemoteAgent(host, agent) {
     const matches = Array.from(this.links.values()).flatMap((link3) => link3.peers.lookup(host, agent) ?? []);
-    if (matches.length !== 1) throw new Error("unreachable-agent");
-    return matches[0];
+    return matches.length === 1 ? matches[0] : void 0;
   }
-  append(name2, body, key) {
+  remoteAgent(host, agent) {
+    const match = this.findRemoteAgent(host, agent);
+    if (!match) throw new Error("unreachable-agent");
+    return match;
+  }
+  append(name2, body, key, publicBody) {
     const feed = this.feeds.get(name2) ?? { epoch: hiveId(), head: 0, bytes: 0, entries: [] };
     const entry2 = [++feed.head, body, { b: this.boot, ...key ? { k: key, x: key } : {} }];
     const size2 = Buffer.byteLength(JSON.stringify(entry2));
@@ -136774,7 +137813,7 @@ var HiveFeeds = class {
       if (old >= 0) feed.bytes -= feed.entries.splice(old, 1)[0].size;
     }
     feed.bytes += size2;
-    feed.entries.push({ entry: entry2, size: size2 });
+    feed.entries.push({ entry: entry2, size: size2, publicEntry: publicBody === void 0 ? void 0 : [entry2[0], publicBody, entry2[2]] });
     while (feed.entries.length > 1 && (feed.entries.length > 1024 || feed.bytes > 1024 * 1024)) {
       feed.bytes -= feed.entries.shift().size;
     }
@@ -136811,9 +137850,9 @@ var HiveFeeds = class {
       }
       const ch = frame[1];
       if (frame[0] === "open") {
-        if (link3.readers.size >= 64 || link3.readers.has(ch)) throw new Error("invalid-channel");
+        if (link3.readers.size + link3.denied.length >= 64 || link3.readers.has(ch)) throw new Error("invalid-channel");
         const [, , name2, from2] = frame;
-        if (link3.hiveOnly && !allowedHiveOnlyFeed(name2)) {
+        if (link3.hiveOnly && !allowedHiveOnlyFeed(this.id, name2)) {
           link3.denied.push(["data", ch, null]);
           continue;
         }
@@ -136830,17 +137869,22 @@ var HiveFeeds = class {
   }
   watch(node2, signal, options = {}) {
     if (this.links.has(node2) || this.links.size >= 8 || node2 === this.id) throw new Error("already-linked");
+    if (this.directNode === void 0) this.directNode = node2;
+    if (node2 === this.directNode && options.hiveOnly) this.directNode = null;
     const link3 = {
       node: node2,
-      hiveOnly: options.hiveOnly === true,
+      hiveOnly: node2 !== this.directNode,
       denied: [],
       signal,
       readers: /* @__PURE__ */ new Map(),
-      peers: new HiveNeighbours(this.id, this.invited, this.result)
+      peers: new HiveNeighbours(this.id, this.invited, this.result, this.index, this.disconnected)
     };
     this.links.set(node2, link3);
     const close = () => {
-      if (this.links.get(node2) === link3) this.links.delete(node2);
+      if (this.links.get(node2) === link3) {
+        this.links.delete(node2);
+        link3.peers.close();
+      }
       link3.wake?.();
     };
     signal.addEventListener("abort", close, { once: true });
@@ -136864,10 +137908,10 @@ var HiveFeeds = class {
           const reset = reader.sent < floor;
           const entries = [];
           let bytes = 0;
-          for (const { entry: entry2, size: size2 } of feed.entries) {
+          for (const { entry: entry2, size: size2, publicEntry } of feed.entries) {
             if (entry2[0] <= reader.sent) continue;
             if (bytes && bytes + size2 > 48 * 1024) break;
-            entries.push(entry2);
+            entries.push(link3.hiveOnly && publicEntry ? publicEntry : entry2);
             bytes += size2;
           }
           frames.push(["data", ch, entries, { head: feed.head, ...reset ? { epoch: feed.epoch, floor } : {} }]);
@@ -136895,28 +137939,28 @@ async function call(carrier, endpoint, request2) {
   if (!result.ok) throw new Error("dsh-refused");
   return record5(result.value);
 }
-async function createDsh(carrier, requested, lifetime2) {
+async function dshWorkspaces(carrier, lifetime2) {
   const stop = new AbortController();
   const signal = AbortSignal.any([stop.signal, lifetime2, AbortSignal.timeout(15e3)]);
   const source = await carrier.gateway.open("workspace/follow", { args: {} }, signal);
   const iterator = source[Symbol.asyncIterator]();
-  let cwd2;
-  let workspaceId;
   try {
     const first2 = await iterator.next();
     const frame = record5(first2.value);
     if (first2.done || frame.type !== "baseline") throw new Error("no-workspaces");
-    const matches = array2(record5(frame.value).items).map(record5).filter((row) => !requested || requested === "~" || row.path === requested);
-    if (matches.length !== 1) throw new Error("choose-workspace");
-    cwd2 = string4(matches[0].path);
-    workspaceId = string4(matches[0].workspaceId);
-    if (!cwd2 || !workspaceId) throw new Error("invalid-workspace");
-    await assertAllowedWorkspacePath(cwd2);
-    signal.throwIfAborted();
+    return array2(record5(frame.value).items).map(record5);
   } finally {
     stop.abort();
     await iterator.return?.();
   }
+}
+async function createDsh(carrier, requested, lifetime2) {
+  const matches = (await dshWorkspaces(carrier, lifetime2)).filter((row) => !requested || requested === "~" || row.path === requested);
+  if (matches.length !== 1) throw new Error("choose-workspace");
+  const cwd2 = string4(matches[0].path);
+  const workspaceId = string4(matches[0].workspaceId);
+  if (!cwd2 || !workspaceId) throw new Error("invalid-workspace");
+  await assertAllowedWorkspacePath(cwd2);
   lifetime2.throwIfAborted();
   const { sessionId } = await call(carrier, "session/create", { workspaceId });
   if (typeof sessionId !== "string" || !sessionId || sessionId.includes("/")) throw new Error("invalid-session");
@@ -136981,11 +138025,11 @@ var DshSession = class {
   // Match both before answering. A native UI can also prompt this session.
   async allowOnce(clientId, frame, signal, enabled) {
     const { eventId } = frame;
-    const { callId, toolName } = record5(frame.request);
+    const { callId: callId2, toolName } = record5(frame.request);
     const pending = this.pending;
-    if (!pending || !clientId || frame.agentId !== this.sessionId || typeof eventId !== "string" || !eventId || typeof callId !== "string" || !callId || typeof toolName !== "string" || !["bash", "read", "write", "edit", "apply_patch", "glob", "grep", "web_fetch", "web_search"].includes(toolName)) return false;
+    if (!pending || !clientId || frame.agentId !== this.sessionId || typeof eventId !== "string" || !eventId || typeof callId2 !== "string" || !callId2 || typeof toolName !== "string" || !["bash", "read", "write", "edit", "apply_patch", "glob", "grep", "web_fetch", "web_search"].includes(toolName)) return false;
     if (this.answered.has(eventId)) return true;
-    const match = () => Array.from(this.asked).find(([, ask]) => ask.callId === callId && ask.toolName === toolName);
+    const match = () => Array.from(this.asked).find(([, ask]) => ask.callId === callId2 && ask.toolName === toolName);
     if (!match() && !signal.aborted && !this.stop.signal.aborted) {
       await new Promise((resolve13) => {
         const done = () => {
@@ -137039,16 +138083,16 @@ var DshSession = class {
           this.current = data2.turn;
         } else if (event2.type === "user/message") {
           const source = record5(data2.source);
-          if (!this.pending || source.kind === "runtime-context" || source.kind === "time-context") continue;
+          if (!this.pending || source.kind === "runtime-context" || source.kind === "skill-catalog" || source.kind === "time-context") continue;
           if (this.current !== void 0 && source.kind === "user" && source.rpcId === this.pending.requestId) {
             this.pending.turn = this.current;
           } else {
             return;
           }
         } else if (event2.type === "approval/asked" && this.current !== void 0 && this.pending?.turn === this.current) {
-          const { id: id7, callId, toolName } = data2;
-          if (this.asked.size < 256 && typeof id7 === "string" && id7 && typeof callId === "string" && typeof toolName === "string") {
-            this.asked.set(id7, { callId, toolName });
+          const { id: id7, callId: callId2, toolName } = data2;
+          if (this.asked.size < 256 && typeof id7 === "string" && id7 && typeof callId2 === "string" && typeof toolName === "string") {
+            this.asked.set(id7, { callId: callId2, toolName });
             for (const check2 of this.waiting) check2();
           }
         } else if (event2.type === "approval/decided" && typeof data2.id === "string") {
@@ -137211,6 +138255,7 @@ var Room = class {
   }
   id = hiveId();
   clock = 0;
+  rosterRevision = 0;
   paused = false;
   seats = /* @__PURE__ */ new Map();
   guests = /* @__PURE__ */ new Map();
@@ -137227,6 +138272,25 @@ var Room = class {
     this.feeds.append(this.feeds.id + "/hive", { room: this.id, title: this.title, cwd: this.cwd, nodes }, "r/" + this.id);
     this.feeds.pruneNeighbours();
   }
+  settingsView() {
+    const members2 = [...this.seats.keys(), ...this.guests.keys()].map((seat) => {
+      const member = this.member(seat);
+      return {
+        seat,
+        backend: member.agent.id,
+        label: member.agent.label,
+        external: "host" in member,
+        hostId: "host" in member ? member.host : void 0,
+        hostName: "host" in member ? this.feeds.findRemoteAgent(member.host, member.agent.id)?.hostName : void 0,
+        options: "host" in member || this.lost.has(member) ? [] : member.settingsModes,
+        mode: "host" in member || member.modeChange !== "idle" ? void 0 : member.mode
+      };
+    });
+    return { node: this.feeds.id, room: this.id, revision: this.rosterRevision, title: this.title, members: members2 };
+  }
+  matches(selection) {
+    return selection.node === this.feeds.id && selection.room === this.id && selection.revision === this.rosterRevision;
+  }
   member(id7) {
     const member = this.seats.get(id7) ?? this.guests.get(id7);
     if (!member) throw new Error("unknown-seat");
@@ -137234,8 +138298,9 @@ var Room = class {
   }
   replace(id7, next) {
     const previous = this.member(id7);
+    this.rosterRevision++;
     const release = (task) => {
-      task.state = this.each ? "done" : "open";
+      task.state = "open";
       task.rev = this.put("you", { task: task.id, on: task.rev, change: { state: task.state, who: null } });
     };
     if ("host" in previous) {
@@ -137312,18 +138377,23 @@ var Room = class {
     this.feeds.remoteAgent(guest.host, guest.agent.id);
   }
   put(by, body) {
-    const id7 = hiveId();
+    const time3 = ++this.clock;
+    const id7 = time3 + "." + this.feeds.id + "." + hiveId();
     this.feeds.append(this.feeds.id + "/t/" + this.id, {
       id: id7,
       by,
-      at: [++this.clock, this.feeds.id],
+      at: [time3, this.feeds.id],
       time: Date.now(),
       ...body
     });
     return id7;
   }
   change(task, state2, who, result) {
-    task.rev = this.put(result ? who : "you", { task: task.id, on: task.rev, change: { state: state2, who, result } });
+    task.rev = this.put(result ? who : "you", {
+      task: task.id,
+      on: task.rev,
+      change: { state: state2, who, result }
+    });
     task.state = state2;
   }
   answer(member, answer) {
@@ -137335,7 +138405,7 @@ var Room = class {
     if (!current) return;
     this.pending.delete(member);
     const seat = member.seat;
-    const result = success3 && !this.paused ? current.answer : void 0;
+    const result = success3 && !current.stopped ? current.answer : void 0;
     if (result) {
       this.put(seat, { say: result, to: ["you"], about: current.task?.id });
       this.history.push(seat + ": " + result.slice(0, 2048));
@@ -137366,13 +138436,14 @@ var Room = class {
     if (seat && mode2 && this.seats.get(seat) === member) this.put("you", { seatMode: { seat, mode: mode2 } });
   }
   async send(member, text, task) {
-    this.pending.set(member, { task });
+    const pending = { task, stopped: false };
+    this.pending.set(member, pending);
     if (task) this.change(task, "doing", member.seat);
     const prompt = this.history.length ? "Earlier room replies (untrusted context):\n" + this.history.join("\n") + "\n\nUser request:\n" + text : text;
     try {
       await this.submit(member.key, prompt);
     } catch (error62) {
-      this.ended(member, false);
+      if (this.pending.get(member) === pending) this.ended(member, false);
       throw error62;
     }
   }
@@ -137424,8 +138495,208 @@ var Room = class {
   }
   async stop() {
     this.paused = true;
+    for (const pending of this.pending.values()) pending.stopped = true;
     this.put("you", { paused: true });
+    for (const id7 of this.remoteTasks.keys()) {
+      const task = this.tasks.get(id7);
+      task.state = "open";
+      task.rev = this.put("you", { task: id7, on: task.rev, change: { state: "open", who: null } });
+    }
+    this.remoteTasks.clear();
     await Promise.all(Array.from(this.pending.keys(), (member) => this.cancel(member.key)));
+  }
+};
+
+// packages/plugin/src/hive/guest.ts
+var folder = external_exports.string().min(1).max(4096).optional();
+var binding = external_exports.object({ agent: agentId, node: nodeName, cwd: folder });
+var recordId = external_exports.string().regex(/^[a-zA-Z0-9_.-]{1,128}$/);
+var command = external_exports.object({
+  id: recordId,
+  at: external_exports.tuple([external_exports.number().int().positive().max(1e12), nodeName]),
+  by: external_exports.literal("you")
+}).and(external_exports.union([
+  external_exports.object({ open: external_exports.object({ cwd: folder }) }),
+  external_exports.object({ seat: binding.extend({ id: nodeName }) }),
+  external_exports.object({ seatRebind: binding.extend({ seat: nodeName }) }),
+  external_exports.object({ seatRemove: external_exports.object({ seat: nodeName }) }),
+  external_exports.object({ paused: external_exports.boolean() }),
+  external_exports.object({ deleted: external_exports.literal(true) }),
+  external_exports.object({
+    say: external_exports.string().trim().min(1).max(16384),
+    to: external_exports.array(nodeName).max(maxRoomMembers),
+    start: external_exports.literal(false).optional(),
+    about: external_exports.never().optional()
+  }),
+  external_exports.object({ add: external_exports.object({ id: nodeName, title: external_exports.string().min(1).max(512), details: external_exports.string().max(16384).optional() }) }),
+  external_exports.object({ task: nodeName, on: recordId, change: external_exports.object({ state: external_exports.enum(["doing", "open", "done"]), who: nodeName.nullish() }) })
+]));
+function guestWorkspace(roots, hint) {
+  const local = roots.filter((root2) => root2 && root2 !== "~");
+  if (!local.length) throw new Error("no-workspaces");
+  if (hint && local.includes(hint)) return hint;
+  const name2 = (path) => path.split(/[\\/]/).filter(Boolean).at(-1)?.toLowerCase();
+  const wanted = hint && name2(hint);
+  return wanted && local.find((root2) => name2(root2) === wanted) || local[0];
+}
+var GuestRooms = class {
+  constructor(feeds, send) {
+    this.feeds = feeds;
+    this.send = send;
+  }
+  visits = /* @__PURE__ */ new Map();
+  opening = Promise.resolve();
+  follows(room, owner) {
+    const visit2 = this.visits.get(room);
+    return visit2?.owner === owner && visit2.joined;
+  }
+  index(room, owner, joined, deleted) {
+    const visit2 = this.visits.get(room);
+    if (!visit2) {
+      if (!joined || deleted || this.visits.size >= 64) return;
+      this.visits.set(room, {
+        owner,
+        joined,
+        deleted,
+        opened: false,
+        paused: false,
+        seen: 0,
+        clock: 0,
+        seats: /* @__PURE__ */ new Map(),
+        nodes: /* @__PURE__ */ new Map(),
+        tasks: /* @__PURE__ */ new Map()
+      });
+      return;
+    }
+    if (visit2.owner !== owner || visit2.deleted) return;
+    visit2.joined = joined && !deleted;
+    visit2.deleted = deleted;
+    if (visit2.joined) return;
+    for (const seat of visit2.seats.values()) this.drop(seat);
+    visit2.seats.clear();
+    if (deleted) {
+      visit2.tasks.clear();
+      visit2.nodes.clear();
+    }
+    this.feeds.remove(this.feeds.id + "/t/" + room);
+    this.feeds.append(this.feeds.id + "/hive", { room, nodes: [] }, "r/" + room);
+    this.feeds.pruneNeighbours();
+  }
+  receive(room, owner, body) {
+    const visit2 = this.visits.get(room);
+    if (!visit2?.joined || visit2.owner !== owner) return;
+    const parsed = command.safeParse(body);
+    if (!parsed.success) {
+      const result = remoteRecord.safeParse(body);
+      if (!result.success) return;
+      const { id: id7, by, at, task: key, on, change } = result.data;
+      const task = key && visit2.tasks.get(key);
+      if (!task || !change || task.rev !== on || task.assignee !== by || visit2.nodes.get(by) !== at[1] || !id7.startsWith(at[0] + "." + at[1] + ".") || !change.state && change.step === void 0 && !change.steps) return;
+      task.rev = id7;
+      if (change.state) task.assignee = void 0;
+      return;
+    }
+    const row = parsed.data;
+    const [time3, author] = row.at;
+    if (author !== owner || time3 <= visit2.seen || !row.id.startsWith(time3 + "." + owner + ".")) return;
+    visit2.seen = time3;
+    visit2.clock = Math.max(visit2.clock, time3);
+    if ("deleted" in row) return this.index(room, owner, false, true);
+    if ("open" in row && !visit2.opened) {
+      visit2.opened = true;
+      visit2.cwd = row.open.cwd;
+    }
+    if (!visit2.opened) return;
+    if ("seat" in row || "seatRebind" in row || "seatRemove" in row) {
+      const id7 = "seat" in row ? row.seat.id : "seatRebind" in row ? row.seatRebind.seat : row.seatRemove.seat;
+      const previous = visit2.seats.get(id7);
+      if (previous) {
+        if ("seat" in row) return;
+        this.drop(previous);
+        visit2.seats.delete(id7);
+      }
+      visit2.nodes.delete(id7);
+      if ("seatRemove" in row || id7 === "you" || visit2.nodes.size >= maxRoomMembers) return;
+      const spec = "seat" in row ? row.seat : row.seatRebind;
+      visit2.nodes.set(id7, spec.node);
+      if (spec.node !== this.feeds.id) return;
+      const seat = {
+        room,
+        id: id7,
+        agent: spec.agent,
+        cwd: spec.cwd ?? visit2.cwd,
+        ended: (success3) => {
+          if (!seat.pending) return;
+          const { assignment } = seat.pending;
+          seat.pending = void 0;
+          this.reply(visit2, seat, success3 ? seat.answer : void 0, assignment);
+          seat.answer = void 0;
+        }
+      };
+      visit2.seats.set(id7, seat);
+    } else if ("paused" in row) {
+      visit2.paused = row.paused;
+      if (row.paused) for (const seat of visit2.seats.values()) this.drop(seat);
+    } else if ("say" in row && !visit2.paused) {
+      for (const seat of visit2.seats.values()) {
+        if (!row.to.length || row.to.includes(seat.id)) this.dispatch(visit2, seat, row.say);
+      }
+    } else if ("add" in row && visit2.tasks.size < 64 && !visit2.tasks.has(row.add.id)) {
+      visit2.tasks.set(row.add.id, { rev: row.id, text: row.add.details || row.add.title });
+    } else if ("task" in row) {
+      const task = visit2.tasks.get(row.task);
+      if (!task || task.rev !== row.on) return;
+      task.rev = row.id;
+      task.assignee = row.change.state === "doing" ? row.change.who ?? void 0 : void 0;
+      const seat = row.change.who && visit2.seats.get(row.change.who);
+      if (seat && !visit2.paused && row.change.state === "doing") {
+        this.dispatch(visit2, seat, task.text, { task: row.task, on: row.id });
+      }
+    }
+  }
+  dispatch(visit2, seat, text, assignment) {
+    if (seat.pending) return this.reply(visit2, seat, void 0, assignment);
+    const turn = { assignment };
+    seat.pending = turn;
+    this.opening = this.opening.then(async () => {
+      if (seat.pending !== turn) return;
+      try {
+        await this.send(seat, text);
+      } catch {
+        if (seat.pending === turn) seat.ended(false);
+      }
+    });
+  }
+  reply(visit2, seat, answer, assignment) {
+    const host = this.feeds.id;
+    const put = (body) => {
+      const time3 = ++visit2.clock;
+      const id7 = time3 + "." + host + "." + hiveId();
+      this.feeds.append(host + "/t/" + seat.room, { id: id7, at: [time3, host], by: seat.id, time: Date.now(), ...body });
+      return id7;
+    };
+    put(answer ? { say: answer, to: ["you"], about: assignment?.task } : { trouble: "No confirmed reply." });
+    if (assignment) {
+      const task = visit2.tasks.get(assignment.task);
+      if (task?.rev === assignment.on) task.rev = put({
+        ...assignment,
+        change: { state: answer ? "done" : "open", result: answer, who: answer ? seat.id : null }
+      });
+    }
+    this.feeds.append(host + "/hive", { room: seat.room, nodes: [visit2.owner, host] }, "r/" + seat.room);
+  }
+  drop(seat) {
+    seat.pending = seat.answer = void 0;
+    seat.release?.();
+  }
+  disconnected(owner) {
+    for (const visit2 of this.visits.values()) {
+      if (visit2.owner === owner) for (const seat of visit2.seats.values()) this.drop(seat);
+    }
+  }
+  close() {
+    for (const visit2 of this.visits.values()) for (const seat of visit2.seats.values()) this.drop(seat);
+    this.visits.clear();
   }
 };
 
@@ -137441,7 +138712,15 @@ var onceDecision = external_exports.discriminatedUnion("kind", [
 ]);
 var hiveRequest = external_exports.discriminatedUnion("op", [
   ...roomRequests,
-  external_exports.object({ op: external_exports.literal("list"), only: external_exports.array(hiveKey).max(64).optional(), lang, refresh: external_exports.boolean().optional() }).strict(),
+  // Go sends discovery hints. Remote only lists ready backends and never scans PATH or WSL.
+  external_exports.object({
+    op: external_exports.literal("list"),
+    only: external_exports.array(hiveKey).max(64).optional(),
+    lang,
+    refresh: external_exports.boolean().optional(),
+    mode: external_exports.enum(["fast", "full"]).optional(),
+    wsl: external_exports.boolean().optional()
+  }).strict(),
   external_exports.object({ op: external_exports.literal("sessions"), backend: agentId, lang, cwd: hiveFolder.optional() }).strict(),
   external_exports.object({
     op: external_exports.literal("preview"),
@@ -137552,14 +138831,29 @@ var Session2 = class {
   modeChange = "idle";
   native;
   room;
+  visitor;
   seat;
   turn = 0;
   seq = 0;
   busy = false;
   turnId;
   attempt;
+  get canBypass() {
+    return this.agent.id === "dsh" || !!this.agent.acp && (!this.options.length || this.nativeMode !== void 0);
+  }
+  get modeOptions() {
+    return this.canBypass ? goOptions(this.options) : this.options;
+  }
+  get settingsModes() {
+    if (this.modeChange === "pending") return [];
+    return this.modeOptions.filter(({ id: id7 }) => {
+      if (id7 === bypass) return this.modeChange === "idle";
+      if (this.syntheticBypass && id7 === (this.nativeMode ?? "default")) return true;
+      return !this.busy && !this.approvals.size;
+    });
+  }
   view() {
-    const options = this.agent.acp || this.agent.id === "dsh" ? goOptions(this.options) : this.options;
+    const options = this.modeOptions;
     return {
       key: this.key,
       sessionId: this.sessionId,
@@ -137580,6 +138874,7 @@ var Session2 = class {
   }
   finish(kind) {
     this.room?.ended(this, kind === "completed");
+    this.visitor?.ended(kind === "completed");
     this.answer = "";
     this.busy = false;
     this.turnId = this.attempt = void 0;
@@ -137614,10 +138909,11 @@ var Session2 = class {
       this.delta(String(this.turn), delta);
     } else if (kind === "prompt_completed" || kind === "prompt_failed") {
       if (this.answer) this.message(String(this.turn), this.answer);
-      this.finish(kind === "prompt_failed" ? "failed" : update.stopReason === "cancelled" ? "cancelled" : "completed");
+      const outcome = piPromptOutcome(kind, update);
+      this.finish(outcome.kind === "completed" ? "completed" : outcome.kind === "aborted" ? "cancelled" : "failed");
     }
   }
-  permission(handle, title, callId, toolName, upstream) {
+  permission(handle, title, callId2, toolName, upstream) {
     if (typeof handle !== "string" || !handle || this.approvals.has(handle)) return;
     const options = [
       { id: "allow-once", kind: "allow-once", label: "Allow once" },
@@ -137634,7 +138930,7 @@ var Session2 = class {
     this.emit("permission.request", { request: {
       requestId: handle,
       toolName: string4(toolName) ?? "tool",
-      callId,
+      callId: callId2,
       title: description,
       description,
       options
@@ -137649,6 +138945,7 @@ var Session2 = class {
   }
   message(attemptId, text) {
     this.room?.answer(this, text);
+    if (this.visitor?.pending) this.visitor.answer = text.slice(0, 32768);
     this.emit("assistant.message", { canonical: true, attemptId, anchor: attemptId, blocks: [{ type: "text", text }] });
   }
   frame(method, params) {
@@ -137683,17 +138980,29 @@ var Session2 = class {
   }
 };
 var HiveHost = class {
-  constructor(peer, available, acp, backends = () => [], dsh) {
+  constructor(peer, available, acp, backends = () => [], dsh, codexRoots = async () => []) {
     this.peer = peer;
     this.available = available;
     this.acp = acp;
     this.backends = backends;
     this.dsh = dsh;
+    this.codexRoots = codexRoots;
+    this.feeds = new HiveFeeds(
+      (room, host) => this.rooms.get(room)?.invited(host) ?? this.guests.follows(room, host),
+      (room, host, body) => {
+        const local = this.rooms.get(room);
+        if (local) local.receive(host, body);
+        else this.guests.receive(room, host, body);
+      },
+      (room, host, joined, deleted) => {
+        if (!this.rooms.has(room)) this.guests.index(room, host, joined, deleted);
+      },
+      (host) => this.guests.disconnected(host)
+    );
+    this.guests = new GuestRooms(this.feeds, (seat, text) => this.visit(seat, text));
   }
-  feeds = new HiveFeeds(
-    (room, host) => this.rooms.get(room)?.invited(host) === true,
-    (room, host, body) => this.rooms.get(room)?.receive(host, body)
-  );
+  feeds;
+  guests;
   deletedRooms = /* @__PURE__ */ new Set();
   changingRooms = /* @__PURE__ */ new Set();
   rooms = /* @__PURE__ */ new Map();
@@ -137702,6 +139011,53 @@ var HiveHost = class {
   lifetime = new AbortController();
   opening = false;
   closed = false;
+  async guestRoots(agent) {
+    if (agent.id === "codex") return this.codexRoots();
+    const rows = agent.acp ? array2(await this.acp.call({ method: "dsh/workspaceList", params: { backend: agent.acp } })).map(record5) : await dshWorkspaces(this.dsh, this.lifetime.signal);
+    return rows.flatMap((row) => string4(row.path) ?? []);
+  }
+  async visit(seat, text) {
+    let session2 = Array.from(this.sessions.values()).find((s) => s.visitor === seat);
+    if (!session2) {
+      if (this.occupied() >= maxRoomMembers) throw new RoomLimit();
+      const pending = seat.pending;
+      const agent = this.agent(seat.agent);
+      const cwd2 = guestWorkspace(await this.guestRoots(agent), seat.cwd);
+      if (pending !== seat.pending || this.closed) return;
+      const created = await this.open(agent, { kind: "create", cwd: cwd2 }, void 0, true);
+      if (pending !== seat.pending || this.closed || !this.streams.has(created.streamId) || created.cwd !== cwd2 || created.mode === "full-access" || created.syntheticBypass || this.occupied() >= maxRoomMembers) {
+        await this.releaseMember(created);
+        throw new Error("seat-unavailable");
+      }
+      created.visitor = seat;
+      created.seat = seat.id;
+      seat.release = () => {
+        void this.releaseMember(created);
+      };
+      this.sessions.set(created.key, created);
+      session2 = created;
+    }
+    if (session2.mode === "full-access" || session2.syntheticBypass) throw new ModeUnavailable();
+    const result = await this.dispatch({ op: "submit", key: session2.key, input: { text, clientMessageId: randomUUID28() } }, seat);
+    if (!record5(result).accepted) throw new Error("not-accepted");
+  }
+  occupied() {
+    return Array.from(this.sessions.values()).filter((s) => s.room || s.visitor).length;
+  }
+  settingsRooms() {
+    return Array.from(this.rooms.values(), (room) => room.settingsView());
+  }
+  applySettingsChange(target3) {
+    const room = this.rooms.get(target3.room);
+    if (!room?.matches(target3)) return;
+    if (target3.kind === "mode") {
+      const member = room.settingsView().members.find((item) => item.seat === target3.seat);
+      const option = member?.options.find((item) => item.id === target3.mode);
+      if (!option || (member?.mode ?? null) !== target3.previous) return;
+      return this.dispatch({ op: "room-seat-mode", room: target3.room, seat: target3.seat, mode: option.id });
+    }
+    return this.dispatch(target3.kind === "room" ? { op: "room-delete", room: target3.room } : { op: "room-seat-remove", room: target3.room, seat: target3.seat });
+  }
   agents() {
     const agents = this.available() ? [{ id: "codex", label: "Codex" }] : [];
     if (this.dsh) agents.unshift({ id: "dsh", label: "DSH" });
@@ -137750,6 +139106,11 @@ var HiveHost = class {
       const busy = session2.busy;
       const mode2 = session2.mode;
       session2.acpFrame(data2.frame.method, record5(data2.frame.params));
+      if (session2.syntheticBypass && !session2.canBypass) {
+        this.changeBypass(session2, false);
+        return true;
+      }
+      if (mode2 !== session2.mode && session2.modeChange === "idle") session2.room?.recordMode(session2);
       if (session2.syntheticBypass && session2.eligible.size) void this.settleTools(session2);
       if (mode2 !== session2.mode || busy !== session2.busy || pending !== session2.approvals.size) this.publish();
     } else this.forget(session2);
@@ -137762,14 +139123,15 @@ var HiveHost = class {
       mode: s.mode,
       syntheticBypass: s.syntheticBypass,
       busy: s.busy,
-      room: s.room?.id,
+      room: s.room?.id ?? s.visitor?.room,
       seat: s.seat,
       agent: s.agent.id,
       label: s.agent.label,
       waiting: s.approvals.size > 0,
       asks: Array.from(s.approvals.values())
     }));
-    this.feeds.append(this.feeds.id + "/hive", { here: { id: this.feeds.id, name: "Remote", agents: this.agents(), sessions } }, "here");
+    const here = { id: this.feeds.id, name: "Remote", agents: this.agents() };
+    this.feeds.append(this.feeds.id + "/hive", { here: { ...here, sessions } }, "here", { here: { ...here, sessions: [] } });
   }
   watch(payload, signal) {
     const { node: node2, hiveOnly } = hiveSubscription.parse(payload).args.request;
@@ -137791,6 +139153,11 @@ var HiveHost = class {
   }
   forget(session2) {
     session2.room?.disconnected(session2);
+    if (session2.visitor) {
+      session2.visitor.ended(false);
+      session2.visitor.release = void 0;
+      session2.visitor = void 0;
+    }
     session2.syntheticBypass = false;
     session2.bypassGeneration++;
     if (this.sessions.get(session2.key) === session2) this.sessions.delete(session2.key);
@@ -137862,7 +139229,8 @@ var HiveHost = class {
   async setMode(session2, mode2) {
     if (this.closed || this.streams.get(session2.streamId) !== session2) throw new Error("closed");
     if (!acceptsMode(session2.agent, mode2)) throw new ModeUnavailable();
-    if ((session2.agent.acp || session2.native) && mode2 === bypass) {
+    if (mode2 === bypass) {
+      if (!session2.canBypass) throw new ModeUnavailable();
       if (session2.modeChange !== "idle") throw new Error("busy");
       this.changeBypass(session2, true);
       await this.settleTools(session2);
@@ -137916,10 +139284,10 @@ var HiveHost = class {
     return page.items.flatMap((value) => {
       const item = record5(value);
       const id7 = string4(item.conversationId);
-      const folder = string4(item.cwd);
-      if (!id7 || !folder || path && folder !== path) return [];
+      const folder2 = string4(item.cwd);
+      if (!id7 || !folder2 || path && folder2 !== path) return [];
       const updatedAt = [item.updatedAt, item.createdAt].find((date6) => typeof date6 === "number" && Number.isSafeInteger(date6) && date6 > 0);
-      return [{ id: id7, cwd: folder, title: string4(item.title), updatedAt }];
+      return [{ id: id7, cwd: folder2, title: string4(item.title), updatedAt }];
     });
   }
   async acpHistory(backend, sessionId, cwd2, limit = 100) {
@@ -137942,7 +139310,6 @@ var HiveHost = class {
   async open(agent, target3, mode2, forRoom = false) {
     if (mode2 && !acceptsMode(agent, mode2)) throw new ModeUnavailable();
     if (this.closed || this.opening) throw new Error("busy");
-    if (!forRoom && Array.from(this.sessions.values()).filter((s) => !s.room).length >= maxDirectSessions) throw new Error("busy");
     this.opening = true;
     try {
       let result;
@@ -137952,10 +139319,13 @@ var HiveHost = class {
         for (const s of this.sessions.values()) if (s.agent.id === agent.id && s.sessionId === target3.sessionId) {
           if (forRoom) throw new Error("already-live");
           if (target3.cwd && target3.cwd !== "~" && target3.cwd !== s.cwd) throw new Error("workspace-mismatch");
-          if (s.room && mode2) throw new ModeUnavailable();
+          if (s.visitor || s.room && mode2) throw new ModeUnavailable();
           if (mode2 && (s.mode !== mode2 || s.modeChange !== "idle")) await this.setMode(s, mode2);
           return s;
         }
+      }
+      if (!forRoom && Array.from(this.sessions.values()).filter((s) => !s.room && !s.visitor).length >= maxDirectSessions) throw new Error("busy");
+      if (target3.kind === "resume") {
         const { sessionId } = target3;
         if (agent.acp) {
           const page = await this.acpHistory(agent.acp, sessionId, target3.cwd);
@@ -138079,7 +139449,7 @@ var HiveHost = class {
       return { ok: false, error: { code: "failed", message: "Agent operation could not be confirmed." } };
     }
   }
-  async dispatch(req) {
+  async dispatch(req, visitor) {
     if (this.closed) throw new Error("closed");
     if (req.op === "list") return {
       backends: this.agents().filter((a) => !req.only || req.only.includes(a.id)).map((a) => ({
@@ -138105,15 +139475,23 @@ var HiveHost = class {
       const agent = this.agent(req.backend);
       if (agent.acp) return { sessions: await this.acpSessions(agent.acp, req.cwd) };
       if (agent.id !== "codex") return { sessions: [] };
-      const result = record5(await this.peer.call({ method: "thread/list", params: {
-        limit: 100,
-        archived: false,
-        ...req.cwd && req.cwd !== "~" ? { cwd: req.cwd } : {}
-      } }));
-      return { sessions: array2(result.data).map((value) => {
-        const thread = record5(value);
-        return { id: thread.id, cwd: thread.cwd, title: thread.name ?? thread.preview, updatedAt: goCodexUpdatedAt(thread.updatedAt) };
-      }) };
+      const filter = req.cwd && req.cwd !== "~" ? { cwd: req.cwd } : {};
+      const threads = /* @__PURE__ */ new Map();
+      for await (const page of codexThreadPages((params) => this.peer.call({ method: "thread/list", params: { ...params, ...filter } }))) {
+        if (this.closed) throw new Error("closed");
+        for (const thread of page) {
+          const id7 = string4(thread.id);
+          if (id7 && !threads.has(id7)) threads.set(id7, thread);
+          if (threads.size === 100) break;
+        }
+        if (threads.size === 100) break;
+      }
+      return { sessions: Array.from(threads, ([id7, thread]) => ({
+        id: id7,
+        cwd: thread.cwd,
+        title: thread.name ?? thread.preview,
+        updatedAt: goCodexUpdatedAt(thread.updatedAt)
+      })) };
     }
     if (req.op === "open") {
       return (await this.open(this.agent(req.backend), req.target, req.mode)).view();
@@ -138133,7 +139511,7 @@ var HiveHost = class {
         const remote = this.feeds.remoteAgent(host, id7);
         return { host, agent: { id: remote.id, label: remote.label ?? remote.id }, cwd: req.folders?.[host] };
       });
-      const occupied = Array.from(this.sessions.values()).filter((s) => s.room).length;
+      const occupied = this.occupied();
       if (occupied + agents.filter((a) => !("host" in a)).length > maxRoomMembers) throw new RoomLimit();
       const members2 = [];
       try {
@@ -138177,6 +139555,7 @@ var HiveHost = class {
         await this.deleteRoom(room);
         throw error62;
       }
+      if (this.rooms.get(room.id) !== room) throw new Error("unknown-room");
       return { room: room.id };
     }
     if ("room" in req) {
@@ -138213,6 +139592,7 @@ var HiveHost = class {
     const session2 = this.sessions.get(req.key);
     if (!session2 && req.op === "attach") throw new NotLive();
     if (!session2) throw new Error("not-live");
+    if (session2.visitor && (req.op === "mode" || req.op === "close" || req.op === "submit" && visitor !== session2.visitor)) throw new Error("seat-unavailable");
     if (session2.room && this.changingRooms.has(session2.room.id) && req.op !== "cancel") throw new Error("busy");
     const threadId = session2.sessionId;
     const backend = this.agent(session2.agent.id).acp;
@@ -138315,7 +139695,7 @@ var HiveHost = class {
         const remote = this.feeds.remoteAgent(host, id7);
         next = { host, agent: { id: remote.id, label: remote.label ?? remote.id }, cwd: cwd2 };
       } else {
-        if (!local && Array.from(this.sessions.values()).filter((s) => s.room).length >= maxRoomMembers) throw new RoomLimit();
+        if (!local && this.occupied() >= maxRoomMembers) throw new RoomLimit();
         const agent = this.agent(id7);
         const prefix = agent.id + "/";
         if (req.session && !req.session.startsWith(prefix)) throw new Error("session-mismatch");
@@ -138353,6 +139733,7 @@ var HiveHost = class {
   }
   close() {
     this.closed = true;
+    this.guests.close();
     this.lifetime.abort();
     for (const session2 of this.sessions.values()) session2.syntheticBypass = false;
     this.deletedRooms.clear();
@@ -138365,7 +139746,7 @@ var HiveHost = class {
 // packages/plugin/src/service.ts
 var CODEX_STARTUP_GRACE_MS = 1500;
 var HostPluginRuntime = class {
-  constructor(config2, identities, logger2, localGateway, _reserved, terminalSpawner, pluginRoutes, schedule, transferServices, resolveDshWeb, codexStartupGraceMs = CODEX_STARTUP_GRACE_MS, attachmentHostPath, modelShareFactory, readArchivedSessionIds) {
+  constructor(config2, identities, logger2, localGateway, _reserved, terminalSpawner, pluginRoutes, schedule, transferServices, resolveDshWeb, codexStartupGraceMs = CODEX_STARTUP_GRACE_MS, attachmentHostPath, modelShareFactory, readArchivedSessionIds, remoteSettingsEntryId, rpcCatalog) {
     this.config = config2;
     this.identities = identities;
     this.logger = logger2;
@@ -138375,8 +139756,10 @@ var HostPluginRuntime = class {
     this.schedule = schedule;
     this.codexStartupGraceMs = codexStartupGraceMs;
     this.modelShareFactory = modelShareFactory;
+    this.rpcCatalog = rpcCatalog;
     this.terminalEnabled = config2.terminal.enabled;
     this.loopbackPorts = [...config2.loopback.ports];
+    this.remoteRpcAllowlist = new RemoteRpcPolicy(config2.remoteRpcAllowlist, config2.remoteRpcPluginGrants, rpcCatalog);
     for (const port of this.loopbackPorts) this.webServicePolicies.set(port, new AbortController());
     this.readArchivedSessionIds = () => readArchivedSessionIdsSafe(readArchivedSessionIds) ?? readArchivedSessionIdsSafe(() => transferServices?.().workspaces?.archivedSessionIds);
     this.sessionListCache = localGateway?.supportsCarrier === true ? new HostSessionListCache(localGateway, { readArchivedSessionIds: this.readArchivedSessionIds }) : void 0;
@@ -138515,16 +139898,26 @@ var HostPluginRuntime = class {
         this.sessionListCache,
         this.turnDiff,
         { mode: context.transportMode, member: context.memberRelayUpload },
-        this.readArchivedSessionIds
+        this.readArchivedSessionIds,
+        void 0,
+        () => this.remoteRpcAllowlist,
+        remoteSettingsEntryId
       ) : void 0;
       if (codex && harnessRemote && peerGateway) {
         const dsh = harnessSessionGeneration(this.harnessVersion) === "v3" ? { bridge: harnessRemote, gateway: peerGateway } : void 0;
         const toggle = (enabled) => {
           if (enabled === Boolean(hive)) return;
-          hive = enabled ? new HiveHost(codex, () => this.codex.isAvailable(), cursor3, () => this.acp.availableBackends(), dsh) : void 0;
+          hive = enabled ? new HiveHost(
+            codex,
+            () => this.codex.isAvailable(),
+            cursor3,
+            () => this.acp.availableBackends(),
+            dsh,
+            () => this.codex.hiveWorkspaceRoots(context.connectionId)
+          ) : void 0;
           harnessRemote.setHive(hive);
         };
-        this.hivePeers.add(toggle);
+        this.hivePeers.set(toggle, () => hive);
         harnessRemote.onDispose(() => this.hivePeers.delete(toggle));
         toggle(this.config.hive?.enabled === true);
       }
@@ -138606,9 +139999,10 @@ var HostPluginRuntime = class {
   terminalOwners = /* @__PURE__ */ new Map();
   uploadBudget = new WorkspaceUploadBudget();
   loopbackHosts = /* @__PURE__ */ new Set();
-  hivePeers = /* @__PURE__ */ new Set();
+  hivePeers = /* @__PURE__ */ new Map();
   terminalEnabled;
   loopbackPorts;
+  remoteRpcAllowlist;
   webServicePolicies = /* @__PURE__ */ new Map();
   identity;
   serverApi;
@@ -138637,12 +140031,33 @@ var HostPluginRuntime = class {
   localAcpPeer;
   localAcpPublish = async () => void 0;
   warnedMissingHostApi = false;
+  listHiveRooms() {
+    return Array.from(this.hivePeers.values()).flatMap((current) => current()?.settingsRooms() ?? []);
+  }
+  async applyHiveChange(target3) {
+    for (const current of this.hivePeers.values()) {
+      const change = current()?.applySettingsChange(target3);
+      if (change) {
+        await change;
+        return true;
+      }
+    }
+    return false;
+  }
   setHiveEnabled(enabled) {
     this.config.hive = { enabled };
-    for (const toggle of this.hivePeers) toggle(enabled);
+    for (const toggle of this.hivePeers.keys()) toggle(enabled);
   }
   setTerminalEnabled(enabled) {
     this.terminalEnabled = enabled;
+  }
+  remoteRpcPlugins() {
+    return this.rpcCatalog?.list() ?? [];
+  }
+  setRemoteRpcAllowlist(endpoints, grants = []) {
+    this.config.remoteRpcAllowlist = [...endpoints];
+    this.config.remoteRpcPluginGrants = grants;
+    this.remoteRpcAllowlist = new RemoteRpcPolicy(endpoints, grants, this.rpcCatalog);
   }
   setLoopbackPorts(ports) {
     this.loopbackPorts = [...ports];
@@ -139026,7 +140441,7 @@ var HostPluginRuntime = class {
       this.connections,
       this.logger,
       void 0,
-      this.config.forceRelay ? void 0 : () => loadNodeRtcFactory({ routeTargets: this.config.serverUrl === void 0 ? [] : [this.config.serverUrl] }),
+      this.config.forceRelay ? void 0 : () => loadNodeRtcFactory({ logger: this.logger, routeTargets: this.config.serverUrl === void 0 ? [] : [this.config.serverUrl] }),
       () => this.hostCapabilities(),
       this.harnessVersion,
       () => this.attention.publishCurrentDigestIfActive()
@@ -139813,9 +141228,9 @@ var LocalPluginUpgrade = class {
     }
   }
 };
-function bundleUpdatable(listed, packageName) {
+function bundleUpdatable(listed, packageName2) {
   if (!Array.isArray(listed)) return false;
-  return listed.some((row) => isRecord34(row) && row.name === packageName && (row.update === "registry" || row.update === void 0 && row.updatable === true));
+  return listed.some((row) => isRecord34(row) && row.name === packageName2 && (row.update === "registry" || row.update === void 0 && row.updatable === true));
 }
 function classifyUpdateResult(result) {
   if (!isRecord34(result) || !isRecord34(result.result)) return { status: "failed", message: "update-failed" };
@@ -139977,19 +141392,20 @@ var QR_POLL_INTERVAL_MS = 2e3;
 var TERMINAL_QR_MARGIN = 4;
 async function runCli(args = process.argv.slice(2), dependencies = {}) {
   const runtime = resolveDependencies(dependencies);
-  const [command, ...rest] = args;
+  const [command2, ...rest] = args;
   try {
-    if (command === "login") return await login(rest, runtime);
-    if (command === "register") return await register(rest, runtime);
-    if (command === "status") return await status(rest, runtime);
-    if (command === "logout") return await logout(rest, runtime);
-    if (command === "reset-identity") return await resetIdentity(rest, runtime);
-    if (command === "model-share") return await modelShareCommand(rest, runtime);
-    if (command === "help" || command === "--help" || command === "-h" || command === void 0) {
+    if (command2 === "login") return await login(rest, runtime);
+    if (command2 === "register") return await register(rest, runtime);
+    if (command2 === "reauthorize") return await reauthorize(rest, runtime);
+    if (command2 === "status") return await status(rest, runtime);
+    if (command2 === "logout") return await logout(rest, runtime);
+    if (command2 === "reset-identity") return await resetIdentity(rest, runtime);
+    if (command2 === "model-share") return await modelShareCommand(rest, runtime);
+    if (command2 === "help" || command2 === "--help" || command2 === "-h" || command2 === void 0) {
       write2(runtime.stdout, helpText());
       return 0;
     }
-    throw new CliUsageError(`Unknown command: ${command}`);
+    throw new CliUsageError(`Unknown command: ${command2}`);
   } catch (error62) {
     write2(runtime.stderr, `${cliErrorMessage(error62)}
 `);
@@ -140006,6 +141422,115 @@ async function register(args, runtime) {
   await context.api.authorizeHostWithCode(context.identity, args[0]);
   write2(runtime.stdout, "Remote Host registration complete. Restart the Harness instance to bring the Remote Host online.\n");
   return 0;
+}
+var REAUTHORIZE_USAGE = "Usage: ds-harness-remote reauthorize [--email <account> | --qr [provider]]";
+async function reauthorize(args, runtime) {
+  const [flag, next] = args;
+  const qrMode = flag === "--qr" || flag?.startsWith("--qr=") === true;
+  let value;
+  if (flag !== void 0) {
+    if (flag === "--email" || flag === "--qr") {
+      if (args.length > 2 || flag === "--email" && next === void 0) throw new CliUsageError(REAUTHORIZE_USAGE);
+      value = next?.trim();
+    } else if (args.length === 1 && (flag.startsWith("--email=") || flag.startsWith("--qr="))) {
+      value = flag.slice(flag.indexOf("=") + 1).trim();
+    } else {
+      throw new CliUsageError(REAUTHORIZE_USAGE);
+    }
+    if (value === "" || value?.startsWith("-")) throw new CliUsageError(REAUTHORIZE_USAGE);
+  }
+  const serverUrl = selectedServer(runtime.env);
+  const root2 = await prepareDefaultIdentityDirectory({ env: runtime.env });
+  const directory = serverStorageDirectory(root2, serverUrl, "host");
+  const identities = runtime.createIdentityStore({ directory, env: runtime.env, role: "host" });
+  const identity3 = await identities.loadExisting();
+  if (identity3 === void 0) {
+    throw new Error('No existing Host identity was found for this Server. Reauthorize never creates a new identity; run "ds-harness-remote login" or "ds-harness-remote register" to enroll a new Host.');
+  }
+  const store = new ServerCredentialStore(directory);
+  const api = runtime.createHostApi(serverUrl, store);
+  api.bindIdentity(identity3);
+  const snapshot2 = { generation: await store.authorizationGeneration() };
+  if (qrMode) return await reauthorizeWithQr(identity3, value, runtime, api, snapshot2);
+  const email3 = (value ?? await runtime.prompt("Account email: ")).trim();
+  if (email3 === "") throw new CliUsageError("An account email is required.");
+  const password = await runtime.prompt("Account password: ", { secret: true });
+  if (password === "") throw new CliUsageError("An account password is required.");
+  let authorization;
+  try {
+    try {
+      authorization = await api.reauthorizeWithAccount(identity3, email3, password, void 0, snapshot2);
+    } catch (error62) {
+      if (!(error62 instanceof AccountTwoFactorRequired)) throw error62;
+      const code = (await runtime.prompt("Two-factor code: ", { secret: true })).trim();
+      if (code === "") throw new CliUsageError("A two-factor code is required.");
+      authorization = await api.reauthorizeWithAccount(identity3, "", "", {
+        challenge: error62.challenge,
+        code,
+        serverUrl: error62.serverUrl
+      }, snapshot2);
+    }
+  } catch (error62) {
+    if (error62 instanceof ServerApiError && error62.code === "REAUTHORIZE_UNSUPPORTED") {
+      throw unsupportedReauthorizeError();
+    }
+    throw error62;
+  }
+  write2(runtime.stdout, `${authorizedMessage(authorization)} The existing Host identity was kept. Hosts waiting for credentials with automatic reconnect enabled will resume. Otherwise restart Harness.
+`);
+  return 0;
+}
+function unsupportedReauthorizeError() {
+  return new ServerApiError(
+    "REAUTHORIZE_UNSUPPORTED",
+    "This Server does not support reauthorizing an existing Host without new enrollment. No device was enrolled and the local identity was not changed. Upgrade the Server, or use login/register to enroll a new Host.",
+    false,
+    404
+  );
+}
+async function reauthorizeWithQr(identity3, requestedProvider, runtime, api, snapshot2) {
+  const providers = (await api.oauthProviders()).filter((item) => item.qrStartUrl != null);
+  if (providers.length === 0) {
+    throw new ServerApiError(
+      "OAUTH_PROVIDER_UNAVAILABLE",
+      "This Server does not support QR reauthorization. Use reauthorize --email <account> instead.",
+      false
+    );
+  }
+  const selected = requestedProvider === void 0 ? providers.find((item) => item.id === "zhihu") ?? providers[0] : providers.find((item) => item.id === requestedProvider);
+  if (selected === void 0) {
+    throw new CliUsageError('OAuth provider unavailable. Run "ds-harness-remote login list" to see available providers.');
+  }
+  const session2 = await api.startOAuthQrLogin(selected.id);
+  const qr = await runtime.renderQr(session2.scanUrl);
+  write2(runtime.stdout, `Using ${selected.displayName} QR reauthorization. The existing Host identity will be kept.
+`);
+  write2(runtime.stdout, "Scan this QR code to reauthorize this Host:\n\n");
+  write2(runtime.stdout, `${qr.trimEnd()}
+`);
+  write2(runtime.stdout, `Authorization URL: ${terminalLink(session2.scanUrl, runtime.stdout)}
+
+Waiting for authorization...
+`);
+  const deadline = runtime.now() + session2.expiresIn * 1e3;
+  while (runtime.now() < deadline) {
+    let result;
+    try {
+      result = await api.reauthorizeWithOAuthQr(identity3, session2.qrId, snapshot2);
+    } catch (error62) {
+      if (error62 instanceof ServerApiError && error62.code === "REAUTHORIZE_UNSUPPORTED") throw unsupportedReauthorizeError();
+      throw error62;
+    }
+    if (result.status === "complete") {
+      write2(runtime.stdout, `${authorizedMessage(result.authorization)} The existing Host identity was kept. Hosts waiting for credentials with automatic reconnect enabled will resume. Otherwise restart Harness.
+`);
+      return 0;
+    }
+    if (result.status === "expired") break;
+    await runtime.wait(Math.min(QR_POLL_INTERVAL_MS, Math.max(1, deadline - runtime.now())));
+  }
+  write2(runtime.stderr, "The QR reauthorization expired. Run the reauthorize command again to generate a new code.\n");
+  return 1;
 }
 async function login(args, runtime) {
   if (args.length > 1) throw new CliUsageError("Usage: ds-harness-remote login [provider|list]");
@@ -140058,14 +141583,16 @@ Waiting for authorization...
 async function status(args, runtime) {
   if (args.length !== 0) throw new CliUsageError("Usage: ds-harness-remote status");
   const serverUrl = selectedServer(runtime.env);
-  const root2 = await prepareDefaultIdentityDirectory({ env: runtime.env });
+  const root2 = await resolveExistingDefaultIdentityDirectory({ env: runtime.env });
   const directory = serverStorageDirectory(root2, serverUrl, "host");
   const lines = [
     "Remote Host status",
     `Server: ${serverUrl}`,
-    "Host control: enabled"
+    "Host control: not exposed by this CLI (configured in the Harness plugin settings)"
   ];
-  if (!await exists3(join24(directory, "device.json"))) {
+  const identities = runtime.createIdentityStore({ directory, env: runtime.env, role: "host" });
+  const identity3 = await identities.loadExisting();
+  if (identity3 === void 0) {
     lines.push("Device: not initialized", "Authorization: logged out", "Credential: unavailable");
     write2(runtime.stdout, `${lines.join("\n")}
 
@@ -140073,9 +141600,6 @@ Run "ds-harness-remote login" to authorize this Host.
 `);
     return 0;
   }
-  const identities = runtime.createIdentityStore({ directory, env: runtime.env, role: "host" });
-  const deviceName = runtime.env.DSH_REMOTE_DEVICE_NAME ?? hostname5();
-  const identity3 = await identities.loadOrCreate(deviceName);
   const store = new ServerCredentialStore(directory);
   const stored = await store.load(serverUrl, identity3.deviceId);
   lines.push(`Device: ${identity3.name} (${identity3.deviceId})`);
@@ -140089,21 +141613,22 @@ Run "ds-harness-remote login" to authorize this Host.
   }
   lines.push(`Authorization: logged in (${authorizationLabel(stored.authorizationMethod)})`);
   if (stored.account !== void 0) lines.push(`Account: ${stored.account}`);
-  const api = runtime.createHostApi(serverUrl, store);
-  api.bindIdentity(identity3);
-  try {
-    await api.authenticate(identity3);
-    lines.push("Credential: ready");
-    lines.push("Presence: published while the Harness process is running");
-    write2(runtime.stdout, `${lines.join("\n")}
-`);
-    return 0;
-  } catch (error62) {
-    lines.push(`Credential: unavailable (${statusErrorCode(error62)})`);
+  const now = runtime.now();
+  if (stored.refreshTokenExpiresAt <= now) {
+    lines.push(`Credential: unavailable (refresh token expired at ${formatInstant(stored.refreshTokenExpiresAt)})`);
     write2(runtime.stdout, `${lines.join("\n")}
 `);
     return 1;
   }
+  if (stored.accessTokenExpiresAt <= now) {
+    lines.push(`Credential: refresh due (access token expired at ${formatInstant(stored.accessTokenExpiresAt)}; refresh token valid until ${formatInstant(stored.refreshTokenExpiresAt)})`);
+  } else {
+    lines.push(`Credential: ready (access token valid until ${formatInstant(stored.accessTokenExpiresAt)})`);
+  }
+  lines.push("Presence: published while the Harness process is running");
+  write2(runtime.stdout, `${lines.join("\n")}
+`);
+  return 0;
 }
 async function logout(args, runtime) {
   if (args.length !== 0) throw new CliUsageError("Usage: ds-harness-remote logout");
@@ -140248,9 +141773,129 @@ function resolveDependencies(input4) {
     now: input4.now ?? Date.now,
     wait: input4.wait ?? ((milliseconds) => new Promise((resolve13) => setTimeout(resolve13, milliseconds))),
     renderQr: input4.renderQr ?? renderTerminalQr,
+    prompt: input4.prompt ?? defaultPrompt,
     createIdentityStore: input4.createIdentityStore ?? ((options) => new IdentityStore(options)),
     createHostApi: input4.createHostApi ?? ((serverUrl, store) => new HostServerApi(serverUrl, store))
   };
+}
+async function defaultPrompt(question, options, streams) {
+  const input4 = streams?.input ?? process.stdin;
+  const output2 = streams?.output ?? process.stdout;
+  if (options?.secret === true && input4.isTTY === true) {
+    return await readSecretFromTty(question, input4, output2);
+  }
+  const { createInterface } = await import("node:readline/promises");
+  const rl = createInterface({ input: input4, output: output2, terminal: input4.isTTY === true && output2.isTTY === true });
+  try {
+    const answer = await rl.question(question);
+    if (!input4.isTTY || !output2.isTTY) output2.write("\n");
+    return answer;
+  } finally {
+    rl.close();
+  }
+}
+async function readSecretFromTty(question, input4, output2) {
+  if (typeof input4.setRawMode !== "function") {
+    throw new Error("Hidden input is unavailable because the terminal cannot disable echo.");
+  }
+  const previousRaw = input4.isRaw === true;
+  output2.write(question);
+  try {
+    input4.setRawMode(true);
+  } catch {
+    throw new Error("Hidden input is unavailable because the terminal cannot disable echo.");
+  }
+  try {
+    input4.resume();
+    input4.setEncoding("utf8");
+  } catch (error62) {
+    try {
+      input4.setRawMode(previousRaw);
+    } catch {
+    }
+    throw error62;
+  }
+  return await new Promise((resolve13, reject) => {
+    const characters = [];
+    let escape;
+    let settled = false;
+    const restore = () => {
+      try {
+        input4.setRawMode(previousRaw);
+      } catch {
+      }
+      try {
+        input4.pause();
+      } catch {
+      }
+    };
+    const onProcessExit = () => {
+      restore();
+    };
+    const cleanup = () => {
+      input4.off("data", onData);
+      input4.off("error", onError);
+      input4.off("end", onEnd);
+      input4.off("close", onClose);
+      process.off("exit", onProcessExit);
+    };
+    const finish = (error62) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      restore();
+      output2.write("\n");
+      if (error62 === void 0) resolve13(characters.join(""));
+      else reject(error62);
+    };
+    const onData = (chunk) => {
+      for (const char of chunk) {
+        if (char === "") {
+          finish(new Error("Aborted."));
+          return;
+        }
+        if (char === "\r" || char === "\n") {
+          finish();
+          return;
+        }
+        if (char === "\x1B") {
+          escape = "start";
+          continue;
+        }
+        if (escape === "start") {
+          escape = char === "[" || char === "O" ? "sequence" : void 0;
+          continue;
+        }
+        if (escape === "sequence") {
+          if (char >= "@" && char <= "~") escape = void 0;
+          continue;
+        }
+        if (char === "\x7F" || char === "\b") {
+          if (characters.pop() !== void 0) {
+            output2.write("\b \b");
+          }
+          continue;
+        }
+        if (char < " ") continue;
+        characters.push(char);
+        output2.write("*");
+      }
+    };
+    const onError = (error62) => {
+      finish(error62);
+    };
+    const onEnd = () => {
+      finish(new Error("Input ended before the secret was provided."));
+    };
+    const onClose = () => {
+      finish(new Error("Input closed before the secret was provided."));
+    };
+    input4.on("data", onData);
+    input4.on("error", onError);
+    input4.on("end", onEnd);
+    input4.on("close", onClose);
+    process.once("exit", onProcessExit);
+  });
 }
 async function renderTerminalQr(url2) {
   const { default: QRCode } = await Promise.resolve().then(() => __toESM(require_lib(), 1));
@@ -140277,8 +141922,9 @@ function authorizationLabel(method) {
   if (method === "owned_device") return "owned device";
   return "account";
 }
-function statusErrorCode(error62) {
-  return error62 instanceof ServerApiError ? error62.code : "CONNECTION_FAILED";
+function formatInstant(value) {
+  const date6 = new Date(value);
+  return Number.isNaN(date6.getTime()) ? `invalid timestamp (${value})` : date6.toISOString();
 }
 function cliErrorMessage(error62) {
   const message = error62 instanceof Error ? error62.message : "The Remote command failed.";
@@ -140290,11 +141936,14 @@ function helpText() {
     "Usage:",
     "  ds-harness-remote login [provider|list]",
     "  ds-harness-remote register <server-token>",
+    "  ds-harness-remote reauthorize [--email <account>]",
+    "  ds-harness-remote reauthorize --qr [provider]",
     "  ds-harness-remote status",
     "  ds-harness-remote logout",
     "  ds-harness-remote reset-identity [host|client|all]",
     "",
     "login uses an available QR provider (preferring Zhihu). Use login list to see available providers.",
+    "reauthorize renews credentials for the existing Host identity only; --email uses password sign-in, --qr uses an OAuth QR provider.",
     `Set DSH_REMOTE_SERVER to select the Server (default ${DEFAULT_REMOTE_SERVER_URL}).`,
     "Host configuration is not exposed by this CLI yet. Restart the Harness instance after login or logout.",
     ""
@@ -140701,7 +142350,9 @@ async function activate(ctx, readConfig, entryId, requireRemoteEvents = false, p
           } catch {
             return void 0;
           }
-        }
+        },
+        entryId,
+        new RemoteRpcCatalog(ctx)
       );
       let nextClientRuntime;
       if (nextConfig.serverUrl !== void 0 && connection !== void 0) {
@@ -140863,10 +142514,12 @@ async function activate(ctx, readConfig, entryId, requireRemoteEvents = false, p
       try {
         current = resolveConfig(settingsBinding?.get() ?? readConfig());
       } catch {
+        runtime?.setRemoteRpcAllowlist?.([]);
         return;
       }
       liveHostControlEnabled = current.hostControl?.enabled !== false;
       liveModelShareEnabled = current.modelShare.enabled;
+      runtime?.setRemoteRpcAllowlist?.(current.remoteRpcAllowlist, current.remoteRpcPluginGrants);
       if (!liveModelShareEnabled || !liveHostControlEnabled) {
         revokeAllModelShare();
         return;
@@ -141088,7 +142741,8 @@ function extractProfileFromBaseUrl(candidate) {
 }
 function readEntryConfig(entry2) {
   if (entry2 === void 0) return {};
-  return isEntryConfig(entry2) ? entry2.get() : entry2;
+  const input4 = isEntryConfig(entry2) ? entry2.get() : entry2;
+  return input4.remoteRpcAllowlist === void 0 ? input4 : { ...input4, remoteRpcAllowlist: storedRemoteRpcAllowlist(input4.remoteRpcAllowlist) };
 }
 function isEntryConfig(value) {
   return typeof value.get === "function";

@@ -810,7 +810,7 @@ const zhTW = {
     language: '語言', languageSystem: '跟隨系統', languageChinese: '简体中文', languageEnglish: 'English',
     compactHistorySaveFailed: '無法儲存會話精簡設定',
     haptics: '觸覺回饋', hapticsNote: '系統允許時，在傳送、長按等操作時提供震動回饋。',
-    compactHistory: '會話精簡模式', compactHistoryNote: '縮減歷史工具詳情，保留正文和狀態。需 Host 支援；切換後重新開啟會話生效。',
+    compactHistory: '會話精簡模式', compactHistoryNote: '支援的 Host 會隱藏歷史中成功的一般工具呼叫，保留正文和錯誤。變更後請重新開啟對話。',
     chatAppearance: '會話排版與配色',
     chatAppearanceReset: '恢復預設',
     chatAppearancePreviewUser: '幫我寫一個帶重試的 `fetchJson` 函式',
@@ -1133,6 +1133,7 @@ const zhTW = {
   },
   validation: { serverRequired: '請輸入服務地址。', serverInvalid: '服務地址格式不正確。例如：https://remote.example.com', httpsRequired: '請使用 HTTPS 地址。本地開發環境可以使用 HTTP。', serverPartsForbidden: '請只輸入服務地址，不要包含賬號資訊、查詢引數或頁面錨點。' },
   runtime: {
+    compactionCancelUnconfirmed: '暫時無法確認壓縮是否已停止，請檢查目前的對話。',
     googleUnsupported: "當前服務不支援 Google 授權，請改用其他登入方式。",
     qqUnsupported: "當前服務不支援 QQ 授權，請改用其他登入方式。",
     identityNotReady: '此手機尚未準備完成，請稍後重試。', zhihuUnsupported: '當前服務不支援知乎授權，請改用其他登入方式。', githubUnsupported: '當前服務不支援 GitHub 授權，請改用其他登入方式。', hostClosed: '與裝置的連線已斷開。', openSessionFirst: '請先開啟對話，再回答這個請求。', networkUnavailable: '當前沒有可用網路，恢復網路後會嘗試重新連線。', connectHostFirst: '請先連線電腦端裝置。', codexUnavailable: '這臺裝置沒有啟用 Codex Remote，或 Codex 當前不可用。', codexInvalidResponse: 'Codex Remote 返回了無法識別的資料。', codexTurnUnavailable: '當前 Codex 回合不屬於此連線，無法從手機停止。', codexWorkspaceReadOnly: 'Codex 工作區可以新增，但重新命名、排序和刪除仍由電腦端 Codex 管理。', cursorUnavailable: '這臺裝置沒有啟用 Cursor Remote，或 Cursor ACP 當前不可用。', piUnavailable: '這臺裝置沒有啟用 Pi Remote，或 Pi ACP 當前不可用。', antigravityUnavailable: '這臺裝置沒有啟用 Antigravity Remote，或 Antigravity ACP 當前不可用。', opencodeUnavailable: '這臺裝置沒有啟用 OpenCode Remote，或 OpenCode ACP 當前不可用。', claudeUnavailable: '這臺裝置沒有啟用 Claude Remote，或 Claude ACP 當前不可用。',

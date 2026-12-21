@@ -157,8 +157,12 @@ export interface HostAuthorizationControl {
   ackLocalAttentionUnread?(itemIds: readonly string[]): { ok: true }
   setAgentBackends?(config: ResolvedConfig): Promise<void>
   setHiveEnabled?(enabled: boolean): void
+  listHiveRooms?(): import('./hive/settings.js').HiveRoomView[]
+  applyHiveChange?(target: import('./hive/settings.js').HiveChange): Promise<boolean>
   setTerminalEnabled?(enabled: boolean): void
   setLoopbackPorts?(ports: readonly number[]): void
+  remoteRpcPlugins?(): import('./remote-rpc-plugins.js').RemoteRpcPlugin[]
+  setRemoteRpcAllowlist?(endpoints: readonly string[], grants?: ResolvedConfig['remoteRpcPluginGrants']): void
   pairingControl?(action: 'start' | 'status' | 'confirm' | 'cancel', input: { sessionId?: string; verificationCode?: string }): Promise<import('./pairing-contract.js').HostPairingView | undefined>
   hostStatus(): {
     deviceId?: string

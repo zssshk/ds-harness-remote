@@ -304,7 +304,7 @@ describe('pairing (upstream #1091) under multi-account isolation', () => {
     })
     const claimed = await pairingRequest(claimPath.slice('/api/v1'.length), claimRaw,
       computePairingProof(phone.keys.privateKey, session.serverPublicKey, session.sessionId, claimPath, claimRaw, 'mobile'))
-    expect(claimed.status).toBe(200)
+    if (claimed.status !== 200) return { claimed, confirmed: claimed, mobileStatus: claimed }
     const confirmPath = `/api/v1/device-pairing/sessions/${session.sessionId}/host/confirm`
     const confirmRaw = JSON.stringify({ submissionId: randomUUID(), verificationCode: claimed.data.verificationCode })
     const confirmed = await pairingRequest(confirmPath.slice('/api/v1'.length), confirmRaw,
@@ -313,7 +313,7 @@ describe('pairing (upstream #1091) under multi-account isolation', () => {
     const statusPath = `/api/v1/device-pairing/sessions/${session.sessionId}/mobile/status`
     const mobileStatus = await pairingRequest(statusPath.slice('/api/v1'.length), '{}',
       computePairingProof(phone.keys.privateKey, session.serverPublicKey, session.sessionId, statusPath, '{}', 'mobile'))
-    return { confirmed, mobileStatus }
+    return { claimed, confirmed, mobileStatus }
   }
 
   it('joins a new phone to the existing host account, scoped to that one host', async () => {
@@ -356,45 +356,57 @@ describe('pairing (upstream #1091) under multi-account isolation', () => {
     expect(await guestWire.next('error')).toMatchObject({ code: 'HOST_OFFLINE' })
     phoneWire.send('connect.request', { hostDeviceId: ownerHost.deviceId, preferredTransports: ['relay'] })
     expect((await hostWire.next('connect.incoming')).clientDeviceId).toBe(phone.deviceId)
-    // Last: a membership failure closes the requesting socket upstream.
+    // A membership failure is an error frame; the socket stays usable.
     phoneWire.send('connect.request', { hostDeviceId: ownerHost2.deviceId, preferredTransports: ['relay'] })
     expect(await phoneWire.next('error')).toMatchObject({ code: 'MEMBERSHIP_REQUIRED' })
 
     // The same phone cannot then pair into the guest account: terminal
     // account conflict, no merging and no device transfer.
     const conflict = await pair({ deviceId: guestHost.deviceId, keys: guestHost.keys, name: guestHost.name }, phone)
-    expect(conflict.confirmed.data.state).toBe('failed')
-    expect(conflict.confirmed.data.failureReason).toBe('PAIRING_ACCOUNT_CONFLICT')
+    expect(conflict.claimed.status).toBe(409)
+    expect(conflict.claimed.data.error.code).toBe('PAIRING_ACCOUNT_CONFLICT')
     expect((await request('/devices', 'GET', undefined, phoneToken)).data.items.map((d: { deviceId: string }) => d.deviceId))
       .toEqual([ownerHost.deviceId])
   })
 
-  it('creates a device-only owner for two new devices, with no password login', async () => {
+  it('refuses pairing two brand-new devices (#1097): at least one side must be registered', async () => {
     await start()
     const ownerToken = await login(owner, ownerPassword)
     const host = { deviceId: randomUUID(), keys: generateKeyPair() }
     const phone = { deviceId: randomUUID(), keys: generateKeyPair() }
-    const { confirmed, mobileStatus } = await pair(host, phone)
-    expect(confirmed.data.state).toBe('completed')
-    const credentials = mobileStatus.data.credentials
-    expect(credentials.account).toMatch(/^dsh-device:/)
-    expect(credentials).toMatchObject({ accountKind: 'device_only', pairingRestricted: true })
-    expect(confirmed.data.credentials).toMatchObject({
-      account: credentials.account, accountKind: 'device_only', inboundOnly: true, pairingRestricted: true,
-    })
-    // Device-only owners are not password accounts and never appear in the
-    // admin account list or any standard account's device list.
-    expect((await request('/auth/login', 'POST', { email: credentials.account, password: ownerPassword })).status).toBe(401)
+    const { claimed } = await pair(host, phone)
+    expect(claimed.status).toBe(403)
+    expect(claimed.data.error.code).toBe('PAIRING_REQUIRED')
+    // Nothing was enrolled and no device-only owner was minted.
+    expect((await request('/account/devices', 'GET', undefined, ownerToken)).data.items).toEqual([])
     const accounts = await request('/admin/accounts', 'GET', undefined, ownerToken)
     expect(accounts.data.items.map((a: { email: string }) => a.email)).toEqual([owner])
-    expect((await request('/account/devices', 'GET', undefined, ownerToken)).data.items).toEqual([])
-    await expect(app.store.createAccount(credentials.account, 'device-only-password')).rejects.toThrow('INVALID_MESSAGE')
-    // The pair still works between themselves.
-    const phoneToken = credentials.tokens.accessToken as string
-    expect((await request('/devices', 'GET', undefined, phoneToken)).data.items.map((d: { deviceId: string }) => d.deviceId))
-      .toEqual([host.deviceId])
-    const memberships = await request('/device-memberships', 'GET', undefined, phoneToken)
-    expect(memberships.data.items.map((m: { peer: { deviceId: string } }) => m.peer.deviceId)).toEqual([host.deviceId])
+    expect(app.store.getRaw(host.deviceId)).toBeUndefined()
+    expect(app.store.getRaw(phone.deviceId)).toBeUndefined()
+    // The device-only prefix stays reserved against password-account squatting.
+    await expect(app.store.createAccount(`dsh-device:${randomUUID()}`, 'device-only-password')).rejects.toThrow('INVALID_MESSAGE')
+  })
+
+  it('reauthorize only rotates tokens for the owning account', async () => {
+    await start()
+    const ownerToken = await login(owner, ownerPassword)
+    await request('/admin/accounts', 'POST', { email: guest, password: guestPassword }, ownerToken)
+    const guestToken = await login(guest, guestPassword)
+    const ownerHost = await registerDevice(ownerToken, 'host')
+    const descriptor = {
+      deviceId: ownerHost.deviceId, identityKey: ownerHost.identityKey, name: ownerHost.name,
+      role: 'host' as const, platform: ownerHost.platform, clientVersion: ownerHost.clientVersion,
+    }
+    // Another account cannot rotate (or learn of) the owner's device.
+    const cross = await request('/devices/reauthorize', 'POST', { v: 1, device: descriptor }, guestToken)
+    expect(cross.status).toBe(404)
+    expect((await request('/me', 'GET', undefined, ownerHost.accessToken)).status).toBe(200)
+    // The owning account can; old tokens stop working.
+    const renewed = await request('/devices/reauthorize', 'POST', { v: 1, device: descriptor }, ownerToken)
+    expect(renewed.status).toBe(200)
+    expect(renewed.data.accessToken).not.toBe(ownerHost.accessToken)
+    expect((await request('/me', 'GET', undefined, renewed.data.accessToken)).status).toBe(200)
+    expect((await request('/me', 'GET', undefined, ownerHost.accessToken)).status).toBe(401)
   })
 
   it('migrates an upstream v1 state with device-only pairing rows and memberships', async () => {
@@ -431,13 +443,16 @@ describe('pairing (upstream #1091) under multi-account isolation', () => {
       },
     }))
     const store = new Store(join(dir, 'state.json'), owner, ownerPassword)
-    expect(store.get(hostId).account).toBe(deviceOnly)
-    expect(store.get(phoneId).account).toBe(deviceOnly)
+    expect(store.getRaw(hostId)!.account).toBe(deviceOnly)
+    expect(store.getRaw(phoneId)!.account).toBe(deviceOnly)
     expect(store.get(stdHostId).account).toBe(owner)
-    expect(store.accountKindOf(store.get(hostId))).toBe('device_only')
-    expect(store.membershipFor(phoneId, hostId)).toBeDefined()
+    expect(store.accountKindOf(store.getRaw(hostId)!)).toBe('device_only')
+    // #1097 freeze: legacy device-only identities keep their rows (identity
+    // keys cannot be reused) but no longer authenticate or hold membership.
+    expect(() => store.get(hostId)).toThrow('DEVICE_SCOPE_REQUIRED')
+    expect(store.membershipFor(phoneId, hostId)).toBeUndefined()
     expect(store.membershipFor(phoneId, stdHostId)).toBeUndefined()
-    expect(store.authenticate(phoneAccess).descriptor.deviceId).toBe(phoneId)
+    expect(() => store.authenticate(phoneAccess)).toThrow('DEVICE_SCOPE_REQUIRED')
     expect(store.listAccounts().map(a => a.email)).toEqual([owner])
     const migrated = JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8'))
     expect(migrated.version).toBe(2)

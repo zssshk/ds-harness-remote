@@ -812,7 +812,7 @@ const jaJP = {
     language: "言語", languageSystem: "システム設定に従う", languageChinese: "简体中文", languageEnglish: "English",
     compactHistorySaveFailed: "コンパクト会話設定を保存できませんでした",
     haptics: '触覚フィードバック', hapticsNote: 'システム設定で許可されている場合、送信や長押しなどの操作時に振動します。',
-    compactHistory: "会話履歴を簡略化", compactHistoryNote: "ツール履歴を短縮し、テキストとステータスを保持します。ホストのサポートが必要です。これを変更した後、会話を再開してください。",
+    compactHistory: "会話履歴を簡略化", compactHistoryNote: "対応するホストでは、履歴から成功した通常のツール呼び出しを非表示にし、本文とエラーを残します。変更後は会話を開き直してください。",
     chatAppearance: "チャットの書体と配色",
     chatAppearanceReset: "リセット",
     chatAppearancePreviewUser: "リトライ付きの `fetchJson` 関数を書いて",
@@ -1124,6 +1124,7 @@ const jaJP = {
   },
   validation: { serverRequired: "サーバーアドレスを入力します。", serverInvalid: "サーバーアドレスが無効です。例: https://remote.example.com", httpsRequired: "HTTPS アドレスを使用します。 HTTP はローカル開発に許可されています。", serverPartsForbidden: "サーバー アドレスのみを入力し、アカウント情報、クエリ パラメーター、ページ フラグメントは入力しません。" },
   runtime: {
+    compactionCancelUnconfirmed: '圧縮が停止したか確認できません。現在のチャットを確認してください。',
     googleUnsupported: "このサーバーは Google 認証に対応していません。別のログイン方法をお試しください。",
     qqUnsupported: "このサーバーは QQ 認証に対応していません。別のログイン方法をお試しください。",
     identityNotReady: "この電話はまだ準備ができていません。しばらくしてからもう一度お試しください。", zhihuUnsupported: "このサーバーは Zhihu 認証をサポートしていません。別のサインイン方法を試してください。", githubUnsupported: "このサーバーは GitHub 認証をサポートしていません。別のサインイン方法を試してください。", hostClosed: "このデバイスへの接続が失われました。", openSessionFirst: "このリクエストに応答する前に、会話を開いてください。", networkUnavailable: "利用可能なネットワークがありません。ネットワークが復旧すると、アプリは再接続を試みます。", connectHostFirst: "まずコンピュータに接続します。", codexUnavailable: "このデバイスでは Codex Remote が有効になっていないか、Codex は現在利用できません。", codexInvalidResponse: "Codex Remote は、アプリが認識できないデータを返しました。", codexTurnUnavailable: "この Codex ターンは別の接続に属しているため、電話から停止することはできません。", codexWorkspaceReadOnly: "Codex ワークスペースはここに追加できますが、名前変更、並べ替え、削除はコンピューター上の Codex によって管理されたままになります。", cursorUnavailable: "このデバイスでは Cursor Remote が有効になっていないか、Cursor ACP が現在使用できません。", piUnavailable: "このデバイスでは Pi Remote が有効になっていないか、Pi ACP が現在利用できません。", antigravityUnavailable: "このデバイスでは Antigravity Remote が有効になっていないか、Antigravity ACP が現在利用できません。", opencodeUnavailable: "このデバイスでは OpenCode Remote が有効になっていないか、OpenCode ACP が現在利用できません。", claudeUnavailable: "このデバイスでは Claude Remote が有効になっていないか、Claude ACP が現在利用できません。", hermesUnavailable: "このデバイスでは Hermes Remote が有効になっていないか、Hermes ACP が現在利用できません。", kimiUnavailable: "このデバイスでは Kimi Remote が有効になっていないか、Kimi ACP が現在利用できません。", copilotUnavailable: "このデバイスでは Copilot Remote が有効になっていないか、Copilot ACP が現在利用できません。", cursorTextOnly: "Cursor Remote は現在、テキスト メッセージのみをサポートしており、画像はサポートしていません。", piTextOnly: "Pi Remote は現在、テキスト メッセージのみをサポートしており、画像はサポートしていません。", hostMissingKey: "このデバイスにはセキュリティ キーがありません。もう一度確認して信頼してください。", unexpectedRelayDevice: "安全な接続が選択したデバイスと一致しません。", secureChannelNotConnected: "安全な接続が確立されていません。", secureHandshakeTimedOut: "安全な接続がタイムアウトしました。もう一度やり直してください。", secureHandshakeOrder: "安全な接続ハンドシェイクが正常ではありませんでした。", secureHandshakeIncomplete: "安全な接続ハンドシェイクが完了しませんでした。", secureHandshakeFailed: "安全な接続ハンドシェイクが失敗しました。",

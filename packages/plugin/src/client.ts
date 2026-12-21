@@ -4,7 +4,7 @@ import type { LocaleKey, Translate } from './client-locale.js'
 import { en, localeNamespace, ru, uk, zh } from './client-locale.js'
 import { createRemoteSessionHeaderAction } from './client/header.js'
 import { useAccountVerification } from './client/account-verification.js'
-import { ControlRouteUnavailableError, unwrapControlResult } from './client/control-result.js'
+import { ControlRouteUnavailableError, coalesceControlReads, unwrapControlResult } from './client/control-result.js'
 import { mergePendingWorkspaceSelection, pendingWorkspaceSelectionKey, storedWorkspaceSelection, workspacesReady } from './client/navigation.js'
 import { connectedProgress, connectionErrorMessage, messageOf } from './client/presentation.js'
 import { installRemoteHostMentionSource, type InputTriggersServiceLike } from './client/host-mention.js'
@@ -12,7 +12,7 @@ import { createRemoteProgressView, runConnectHostProgress } from './client/progr
 import { createRemotePluginOptions } from './client/settings.js'
 import { installHeaderOverlayClearance } from './client/header-clearance.js'
 import { installStyle, installTerminalAvailabilityNotice } from './client/shell.js'
-import { installTaskNotifications, type TaskNotificationsPreference } from './client/task-notifications.js'
+import { acknowledgeOpenedNotification, installTaskNotifications, openListedSession, type TaskNotificationsPreference } from './client/task-notifications.js'
 import type {
   ClientReact,
   ControlResult,
@@ -131,11 +131,6 @@ window.__ModuleLoader__.load({
     const RemoteWorkspaceAction = createRemoteWorkspaceAction(React, portal)
     const RemoteProgressView = createRemoteProgressView(React)
     const RemoteSessionHeaderAction = createRemoteSessionHeaderAction(React, portal)
-    let openHarnessSettings: ((page?: string) => void) | undefined
-    function RemoteSettingsLauncher(props: { openSettings?: (page?: string) => void }): unknown {
-      openHarnessSettings = props.openSettings
-      return null
-    }
     const inject = [
       'connection', 'slots', 'locale', 'workspaces', 'sessions',
     ]
@@ -414,26 +409,53 @@ window.__ModuleLoader__.load({
           for (const listener of [...remoteToolsListeners]) listener()
         },
       }
+      // Cross-plugin navigation to this bundle's configuration page exists
+      // only while the current Peer may use the Plugins page, so the popup
+      // gates its settings entry on live presence instead of dead-clicking.
+      let pluginNavigationAvailable = false
+      const pluginNavigationListeners = new Set<() => void>()
+      const setPluginNavigationAvailable = (available: boolean): void => {
+        if (pluginNavigationAvailable === available) return
+        pluginNavigationAvailable = available
+        for (const listener of [...pluginNavigationListeners]) listener()
+      }
+      ctx.inject(['pluginNavigation'], navigationContext => {
+        navigationContext.effect(() => {
+          setPluginNavigationAvailable(true)
+          return () => setPluginNavigationAvailable(false)
+        }, 'ds-harness-remote: plugin navigation presence')
+      })
       let controlRouteRetryAfter = 0
       let controlRouteBackoffIndex = 0
-      const control = async <T,>(endpoint: string, payload: unknown = {}): Promise<T> => {
-        if (endpoint === 'status' && (isHostcTunnel || Date.now() < controlRouteRetryAfter)) {
-          return controlRouteUnavailableStatus() as T
-        }
-        let result: ControlResult
-        try {
-          result = await ctx.connection.rpc.call(CONTROL_RPC_PREFIX, endpoint, payload)
-          controlRouteRetryAfter = 0
-          controlRouteBackoffIndex = 0
-        } catch (reason) {
-          if (!isMissingControlRoute(reason)) throw reason
-          const delayMs = controlRouteBackoffStepsMs[Math.min(controlRouteBackoffIndex, controlRouteBackoffStepsMs.length - 1)]!
-          controlRouteBackoffIndex += 1
-          controlRouteRetryAfter = Date.now() + delayMs
-          if (endpoint === 'status') return controlRouteUnavailableStatus() as T
-          throw new ControlRouteUnavailableError(t('remoteControlUnavailable'))
-        }
-        return unwrapControlResult(result, t('remoteRequestFailed')) as T
+      const shareControlRead = coalesceControlReads()
+      const sharedControlReadKey = (endpoint: string, payload: unknown): string | undefined => {
+        if (endpoint !== 'status' && endpoint !== 'settings.get') return undefined
+        if (payload === undefined) return endpoint
+        if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return undefined
+        return Object.keys(payload).length === 0 ? endpoint : undefined
+      }
+      const control = <T,>(endpoint: string, payload: unknown = {}): Promise<T> => {
+        // Components that mount together read the same startup state; one
+        // in-flight read serves all of them instead of repeating the RPC.
+        return shareControlRead(sharedControlReadKey(endpoint, payload), async (): Promise<T> => {
+          if (endpoint === 'status' && (isHostcTunnel || Date.now() < controlRouteRetryAfter)) {
+            return controlRouteUnavailableStatus() as T
+          }
+          let result: ControlResult
+          try {
+            result = await ctx.connection.rpc.call(CONTROL_RPC_PREFIX, endpoint, payload)
+            controlRouteRetryAfter = 0
+            controlRouteBackoffIndex = 0
+          } catch (reason) {
+            if (!isMissingControlRoute(reason)) throw reason
+            const delayMs = controlRouteBackoffStepsMs[Math.min(controlRouteBackoffIndex, controlRouteBackoffStepsMs.length - 1)]!
+            controlRouteBackoffIndex += 1
+            controlRouteRetryAfter = Date.now() + delayMs
+            if (endpoint === 'status') return controlRouteUnavailableStatus() as T
+            throw new ControlRouteUnavailableError(t('remoteControlUnavailable'))
+          }
+          return unwrapControlResult(result, t('remoteRequestFailed')) as T
+        })
       }
       // One pushed status stream feeds every Host-status render in this page.
       // Hosts without the event stream keep answering the unary status control
@@ -494,42 +516,44 @@ window.__ModuleLoader__.load({
           const connectWorkspace = (workspaceId: string): Promise<string> => navigation !== undefined
             ? navigation.connectWorkspace(workspaceId)
             : ctx.workspaces.connectWorkspace(workspaceId)
-          const open = pending.sessionId !== undefined && sessionSnapshot.ids.includes(pending.sessionId)
-            ? Promise.resolve(pending.sessionId)
-            : connectWorkspace(pending.workspaceId)
+          const { notification, ...selectionToConsume } = pending
+          const listed = pending.sessionId !== undefined && sessionSnapshot.ids.includes(pending.sessionId)
+          // A workspace default must never stand in for the notification target.
+          const open = listed ? Promise.resolve(pending.sessionId!)
+            : notification ? Promise.reject(new Error('Session unavailable'))
+              : connectWorkspace(pending.workspaceId)
           void open.then(async sessionId => {
             if (disposed) return
-            // Harness <= 0.1.6 exposed `sessions.open()`. Harness 0.2 moved
-            // main-view retention to the UI Workspace service, while the
-            // Session controller exposes `retain()` for other consumers.
-            if (navigation !== undefined) {
-              navigation.openSession(sessionId)
-            } else if (typeof ctx.workspaces.openSession === 'function') {
-              ctx.workspaces.openSession(sessionId)
-            } else if (typeof ctx.sessions.open === 'function') {
-              ctx.sessions.open(sessionId)
-            } else {
-              throw new Error('No supported Session open API is available.')
-            }
+            await openListedSession(sessionId, ctx.workspaces, ctx.sessions, navigation)
+            if (disposed) return
             window.sessionStorage.removeItem(pendingWorkspaceSelectionKey)
-            await control('workspace.selection.consume', pending).catch(() => undefined)
-          }).catch(reason => {
-            if (!disposed) console.warn('remote workspace selection failed:', reason)
+            await acknowledgeOpenedNotification(notification, pending.targetDeviceId, sessionId, statusFeed.getSnapshot(), control)
+            await control('workspace.selection.consume', selectionToConsume).catch(() => undefined)
+          }).catch(() => {
+            if (disposed) return
+            if (notification) {
+              window.sessionStorage.removeItem(pendingWorkspaceSelectionKey)
+              window.alert(t('taskNotifyOpenFailed'))
+            } else console.warn('remote workspace selection failed')
           })
         }
 
-        void control<RemoteStatus>('status').then(status => {
+        let statusHandled = false
+        const unsubscribeStatus = statusFeed.subscribe(status => {
+          if (disposed || statusHandled || status.controlUnavailable === true) return
+          statusHandled = true
           const pending = mergePendingWorkspaceSelection(status.workspaceSelection, storedWorkspaceSelection())
-          if (disposed || status.mode !== 'remote' || pending === undefined
+          if (status.mode !== 'remote' || pending === undefined
             || status.target?.deviceId !== pending.targetDeviceId) return
           selection = pending
           unsubscribeWorkspaces = ctx.workspaces.list.subscribe(reconcile)
           unsubscribeSessions = ctx.sessions.list.subscribe(reconcile)
           reconcile()
-        }).catch(() => undefined)
+        })
 
         return () => {
           disposed = true
+          unsubscribeStatus()
           unsubscribeWorkspaces?.()
           unsubscribeSessions?.()
         }
@@ -641,7 +665,16 @@ window.__ModuleLoader__.load({
           control,
           statusFeed,
           subscribeOpen,
-          openSettings: undefined,
+          openSettings: () => {
+            ctx.get<{ openBundle?: (packageName: string) => void }>('pluginNavigation')?.openBundle?.('ds-harness-remote')
+          },
+          pluginNavigation: {
+            available: () => pluginNavigationAvailable,
+            subscribe: (listener: () => void) => {
+              pluginNavigationListeners.add(listener)
+              return () => { pluginNavigationListeners.delete(listener) }
+            },
+          },
           preferredQrProvider: ctx.locale.getLocale().active === 'zh' ? 'zhihu' : 'github',
           sidebarEntry,
           portal,

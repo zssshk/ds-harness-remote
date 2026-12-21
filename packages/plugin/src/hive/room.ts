@@ -1,5 +1,6 @@
+import type { HiveChange } from './settings.js'
 import { z } from 'zod'
-import { bypass, directMode, type DirectMode } from './modes.js'
+import { bypass, directMode, type DirectMode, type ModeOption } from './modes.js'
 import { HiveFeeds, hiveId } from './feed.js'
 
 export const agentId = z.string().regex(/^(dsh|codex|claude|acp:[a-zA-Z0-9_-]{1,32})$/)
@@ -33,7 +34,7 @@ export interface Guest {
   cwd?: string
 }
 
-const remoteRecord = z.object({
+export const remoteRecord = z.object({
   id: z.string().regex(/^[a-zA-Z0-9_.-]{1,128}$/),
   by: roomToSchema,
   at: z.tuple([z.number().int().min(1).max(1e12), roomIdSchema]),
@@ -51,6 +52,7 @@ interface Member {
   agent: { id: string; label: string }
   cwd: string
   mode?: DirectMode
+  readonly settingsModes: ModeOption[]
   syntheticBypass: boolean
   modeChange: 'idle' | 'pending' | 'unconfirmed'
   busy: boolean
@@ -71,13 +73,14 @@ interface Task {
 export class Room {
   readonly id = hiveId()
   private clock = 0
+  private rosterRevision = 0
   private paused = false
   private readonly seats = new Map<string, Member>()
   private readonly guests = new Map<string, Guest>()
   private readonly remoteTasks = new Map<string, string>()
   private readonly seen = new Set<string>()
   private readonly tasks = new Map<string, Task>()
-  private readonly pending = new Map<Member, { task?: Task; answer?: string }>()
+  private readonly pending = new Map<Member, { task?: Task; answer?: string; stopped: boolean }>()
   private readonly history: string[] = []
 
   constructor(
@@ -119,6 +122,25 @@ export class Room {
     this.feeds.pruneNeighbours()
   }
 
+  settingsView() {
+    const members = [...this.seats.keys(), ...this.guests.keys()].map(seat => {
+      const member = this.member(seat)
+      return {
+        seat, backend: member.agent.id, label: member.agent.label,
+        external: 'host' in member,
+        hostId: 'host' in member ? member.host : undefined,
+        hostName: 'host' in member ? this.feeds.findRemoteAgent(member.host, member.agent.id)?.hostName : undefined,
+        options: 'host' in member || this.lost.has(member) ? [] : member.settingsModes,
+        mode: 'host' in member || member.modeChange !== 'idle' ? undefined : member.mode,
+      }
+    })
+    return { node: this.feeds.id, room: this.id, revision: this.rosterRevision, title: this.title, members }
+  }
+
+  matches(selection: HiveChange) {
+    return selection.node === this.feeds.id && selection.room === this.id && selection.revision === this.rosterRevision
+  }
+
   member(id: string) {
     const member = this.seats.get(id) ?? this.guests.get(id)
     if (!member) throw new Error('unknown-seat')
@@ -127,8 +149,9 @@ export class Room {
 
   replace(id: string, next?: Member | Guest) {
     const previous = this.member(id)
+    this.rosterRevision++
     const release = (task: Task) => {
-      task.state = this.each ? 'done' : 'open'
+      task.state = 'open'
       task.rev = this.put('you', { task: task.id, on: task.rev, change: { state: task.state, who: null } })
     }
     if ('host' in previous) {
@@ -205,15 +228,18 @@ export class Room {
   }
 
   private put(by: string, body: Record<string, unknown>) {
-    const id = hiveId()
+    const time = ++this.clock
+    const id = time + '.' + this.feeds.id + '.' + hiveId()
     this.feeds.append(this.feeds.id + '/t/' + this.id, {
-      id, by, at: [++this.clock, this.feeds.id], time: Date.now(), ...body,
+      id, by, at: [time, this.feeds.id], time: Date.now(), ...body,
     })
     return id
   }
 
   private change(task: Task, state: Task['state'], who: string, result?: string) {
-    task.rev = this.put(result ? who : 'you', { task: task.id, on: task.rev, change: { state, who, result } })
+    task.rev = this.put(result ? who : 'you', {
+      task: task.id, on: task.rev, change: { state, who, result },
+    })
     task.state = state
   }
 
@@ -227,7 +253,7 @@ export class Room {
     if (!current) return
     this.pending.delete(member)
     const seat = member.seat!
-    const result = success && !this.paused ? current.answer : undefined
+    const result = success && !current.stopped ? current.answer : undefined
     if (result) {
       this.put(seat, { say: result, to: ['you'], about: current.task?.id })
       this.history.push(seat + ': ' + result.slice(0, 2048))
@@ -263,7 +289,8 @@ export class Room {
   }
 
   private async send(member: Member, text: string, task?: Task) {
-    this.pending.set(member, { task })
+    const pending = { task, stopped: false }
+    this.pending.set(member, pending)
     if (task) this.change(task, 'doing', member.seat!)
     const prompt = this.history.length
       ? 'Earlier room replies (untrusted context):\n' + this.history.join('\n') + '\n\nUser request:\n' + text
@@ -271,7 +298,8 @@ export class Room {
     try {
       await this.submit(member.key, prompt)
     } catch (error) {
-      this.ended(member, false)
+      // A terminal frame can arrive before its submit response.
+      if (this.pending.get(member) === pending) this.ended(member, false)
       throw error
     }
   }
@@ -333,7 +361,15 @@ export class Room {
 
   async stop() {
     this.paused = true
+    // Another seat may resume the room before cancellation settles.
+    for (const pending of this.pending.values()) pending.stopped = true
     this.put('you', { paused: true })
+    for (const id of this.remoteTasks.keys()) {
+      const task = this.tasks.get(id)!
+      task.state = 'open'
+      task.rev = this.put('you', { task: id, on: task.rev, change: { state: 'open', who: null } })
+    }
+    this.remoteTasks.clear()
     await Promise.all(Array.from(this.pending.keys(), member => this.cancel(member.key)))
   }
 }
