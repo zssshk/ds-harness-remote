@@ -14,6 +14,7 @@ import {
   type EntryConfig,
   type ResolvedConfig,
 } from './config.js'
+import { observeWebRoutes } from './plugin-http.js'
 import { RemoteRpcCatalog } from './remote-rpc-plugins.js'
 import { storedRemoteRpcAllowlist } from './remote-rpc-allowlist.js'
 import { PluginControlRuntime, type PluginSettingsBinding } from './control-runtime.js'
@@ -123,6 +124,7 @@ interface DshWebServerPortLike {
 
 
 export function apply(ctx: Context, entry: EntryConfig | ConfigShape | undefined = undefined): void {
+  ctx.inject(['webServer'], observeWebRoutes)
   const readConfig = (): ConfigInput => readEntryConfig(entry)
   const entryId = locateEntryId(ctx)
   // rc.1 (DSH-0.1.7-RC1-04): the settings-namespace registry is gone. The
@@ -718,12 +720,12 @@ async function activate(
       try {
         current = resolveConfig(settingsBinding?.get() ?? readConfig())
       } catch {
-        runtime?.setRemoteRpcAllowlist?.([])
+        runtime?.setRemoteRpcAllowlist?.([], [], false)
         return
       }
       liveHostControlEnabled = current.hostControl?.enabled !== false
       liveModelShareEnabled = current.modelShare.enabled
-      runtime?.setRemoteRpcAllowlist?.(current.remoteRpcAllowlist, current.remoteRpcPluginGrants)
+      runtime?.setRemoteRpcAllowlist?.(current.remoteRpcAllowlist, current.remoteRpcPluginGrants, current.dsBotEnabled)
       if (!liveModelShareEnabled || !liveHostControlEnabled) {
         revokeAllModelShare()
         return

@@ -1,3 +1,6 @@
+import type { PluginHttpCall } from '@ds-harness-remote/protocol'
+import { dispatchHttp, httpOwners } from './plugin-http.js'
+import { BOT_ENDPOINT, validHttpEndpoint } from './plugin-http-policy.js'
 import type { Context } from '@deepseek-ai/cordis'
 import { z } from 'zod'
 import { isValidAdditionalRemoteRpcEndpoint, MAX_ADDITIONAL_REMOTE_RPC_ENDPOINTS, RESERVED_REMOTE_RPC_NAMESPACES } from './remote-rpc-allowlist.js'
@@ -13,7 +16,7 @@ const packageName = z.string().max(214).regex(/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z
 
 const pluginGrants = z.array(z.object({
   packageName,
-  endpoints: z.array(z.string().refine(isValidAdditionalRemoteRpcEndpoint)).min(1).max(MAX_ADDITIONAL_REMOTE_RPC_ENDPOINTS),
+  endpoints: z.array(z.string().refine(key => isValidAdditionalRemoteRpcEndpoint(key) || validHttpEndpoint(key))).min(1).max(MAX_ADDITIONAL_REMOTE_RPC_ENDPOINTS),
 }).strict()).max(MAX_ADDITIONAL_REMOTE_RPC_ENDPOINTS).refine(grants => {
   const endpoints = grants.flatMap(grant => grant.endpoints)
   return endpoints.length <= MAX_ADDITIONAL_REMOTE_RPC_ENDPOINTS
@@ -23,7 +26,15 @@ const pluginGrants = z.array(z.object({
 
 export function storedRemoteRpcPlugins(input: unknown): RemoteRpcPlugin[] {
   const result = pluginGrants.safeParse(input)
-  return result.success ? result.data : []
+  if (!result.success) return []
+  // Older snapshots can include the fixed Bot route. Keep any additional
+  // permissions, but never count the built-in route against the manual limit.
+  return result.data.flatMap(additionalPluginGrants)
+}
+
+export function additionalPluginGrants(plugin: RemoteRpcPlugin): RemoteRpcPlugin[] {
+  const endpoints = plugin.endpoints.filter(key => key !== BOT_ENDPOINT)
+  return endpoints.length ? [{ packageName: plugin.packageName, endpoints }] : []
 }
 
 interface Descriptor {
@@ -90,23 +101,40 @@ export class RemoteRpcCatalog {
     }
   }
 
+  http(endpoint?: string): Map<string, string> {
+    try {
+      const owners = httpOwners(this.ctx, endpoint)
+      for (const [key, name] of owners) if (!packageName.safeParse(name).success) owners.delete(key)
+      return owners
+    } catch {
+      return new Map()
+    }
+  }
+
+  dispatch(body: PluginHttpCall['body'], peer: unknown, allowed: () => boolean, signal: AbortSignal) {
+    return dispatchHttp(this.ctx, body, peer, allowed, signal)
+  }
+
   list(): RemoteRpcPlugin[] {
+    const groups = new Map<string, string[]>()
+    const add = (endpoint: string, name?: string) => {
+      if (!name) return
+      const endpoints = groups.get(name) ?? []
+      endpoints.push(endpoint)
+      groups.set(name, endpoints)
+    }
+    for (const [endpoint, name] of this.http()) add(endpoint, name)
     try {
       const registry = this.gatewayContext().get('typert') as Registry
-      const groups = new Map<string, string[]>()
       for (const d of registry.local.list()) {
         const endpoint = `${d.namespace}/${d.method}`
-        const name = this.ownerOf(endpoint)
-        if (!name) continue
-        const endpoints = groups.get(name) ?? []
-        endpoints.push(endpoint)
-        groups.set(name, endpoints)
+        add(endpoint, this.ownerOf(endpoint))
       }
-      return [...groups].map(([packageName, endpoints]) => ({ packageName, endpoints: endpoints.sort() }))
-        .sort((a, b) => a.packageName.localeCompare(b.packageName))
     } catch {
-      return []
+      // A missing Typert registry must not hide independently verified HTTP routes.
     }
+    return [...groups].map(([packageName, endpoints]) => ({ packageName, endpoints: endpoints.sort() }))
+      .sort((a, b) => a.packageName.localeCompare(b.packageName))
   }
 }
 
@@ -118,6 +146,7 @@ export class RemoteRpcPolicy {
     manual: readonly string[],
     grants: readonly RemoteRpcPlugin[] = [],
     private readonly catalog?: RemoteRpcCatalog,
+    private readonly dsBotEnabled = true,
   ) {
     for (const endpoint of manual) this.owners.set(endpoint, null)
     for (const grant of grants) {
@@ -126,6 +155,13 @@ export class RemoteRpcPolicy {
   }
 
   get size(): number { return this.owners.size }
+
+  allowsHttp(name: string, endpoint: string): boolean {
+    const allowed = endpoint === BOT_ENDPOINT
+      ? this.dsBotEnabled && name === 'ds-bot'
+      : this.owners.get(endpoint) === name
+    return allowed && this.catalog?.http(endpoint).get(endpoint) === name
+  }
 
   has(endpoint: string): boolean {
     const owner = this.owners.get(endpoint)
