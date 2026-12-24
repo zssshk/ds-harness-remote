@@ -57,12 +57,12 @@ class Wire {
     throw new Error(`Missing frame ${type}`)
   }
 }
-async function socket(d: Awaited<ReturnType<typeof registerDevice>>) {
+async function socket(d: Awaited<ReturnType<typeof registerDevice>>, capabilities = ['transport.relay']) {
   const ws = new WebSocket(base.replace('http:', 'ws:') + '/ws/v1/connect')
   const wire = new Wire(ws); await once(ws, 'open')
-  wire.send('hello', { role: d.role, deviceId: d.deviceId, accessToken: d.accessToken, protocols: [1], capabilities: ['transport.relay'], clientVersion: d.clientVersion })
-  await wire.next('hello.ack')
-  return wire
+  wire.send('hello', { role: d.role, deviceId: d.deviceId, accessToken: d.accessToken, protocols: [1], capabilities, clientVersion: d.clientVersion })
+  const ack = await wire.next('hello.ack')
+  return Object.assign(wire, { ack })
 }
 
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'dsh-multi-account-')) })
@@ -180,6 +180,56 @@ describe('account isolation over the gateway', () => {
     expect(incoming.clientDeviceId).toBe(ownerClient.deviceId)
     hostWire.send('connect.accepted', { connectionId: incoming.connectionId })
     expect((await ownerWire.next('connect.accepted')).connectionId).toBe(incoming.connectionId)
+  })
+
+  it('binds fast LAN and ICE prefetch to the authorized same-account link', async () => {
+    await start()
+    const ownerToken = await login(owner, ownerPassword)
+    await request('/admin/accounts', 'POST', { email: guest, password: guestPassword }, ownerToken)
+    const guestToken = await login(guest, guestPassword)
+    const ownerHost = await registerDevice(ownerToken, 'host')
+    const ownerClient = await registerDevice(ownerToken, 'client')
+    const guestHost = await registerDevice(guestToken, 'host')
+    const guestClient = await registerDevice(guestToken, 'client')
+    const fast = ['transport.lan', 'transport.p2p', 'transport.relay', 'transport.lan.fast.v1', 'transport.ice.prefetch.v1']
+    const legacy = ['transport.lan', 'transport.p2p', 'transport.relay']
+    const ownerHostWire = await socket(ownerHost, fast)
+    const ownerClientWire = await socket(ownerClient, fast)
+    const guestHostWire = await socket(guestHost, fast)
+    const guestClientWire = await socket(guestClient, legacy)
+
+    // Capability echo is per authenticated peer: the owner's fast-LAN/ICE
+    // support does not appear on the guest's legacy client, and ICE prefetch
+    // is Host-only even when the owner client offered it.
+    expect(ownerHostWire.ack.capabilities).toEqual(expect.arrayContaining(['transport.lan.fast.v1', 'transport.ice.prefetch.v1']))
+    expect(ownerClientWire.ack.capabilities).toContain('transport.lan.fast.v1')
+    expect(ownerClientWire.ack.capabilities).not.toContain('transport.ice.prefetch.v1')
+    expect(guestClientWire.ack.capabilities).not.toContain('transport.lan.fast.v1')
+    expect(guestClientWire.ack.capabilities).not.toContain('transport.ice.prefetch.v1')
+
+    // Both peers support fast LAN, but they belong to different accounts:
+    // no link (and therefore no fastLan selection) is created at all.
+    ownerClientWire.send('connect.request', { hostDeviceId: guestHost.deviceId, preferredTransports: ['lan', 'p2p', 'relay'] })
+    expect(await ownerClientWire.next('error')).toMatchObject({ code: 'HOST_OFFLINE' })
+    expect(guestHostWire.messages.filter(m => m.type === 'connect.incoming')).toHaveLength(0)
+
+    // The same mutual support inside one account is selected by the gateway
+    // for both ends of that authorized link.
+    ownerClientWire.send('connect.request', { hostDeviceId: ownerHost.deviceId, preferredTransports: ['lan', 'p2p', 'relay'] })
+    const ownerIncoming = await ownerHostWire.next('connect.incoming')
+    expect(ownerIncoming.fastLan).toBe(true)
+    ownerHostWire.send('connect.accepted', { connectionId: ownerIncoming.connectionId })
+    expect(await ownerClientWire.next('connect.accepted')).toMatchObject({ connectionId: ownerIncoming.connectionId, fastLan: true })
+
+    // A legacy client in the other account still connects normally; the
+    // fast host and the owner's earlier fast link do not leak fastLan in.
+    guestClientWire.send('connect.request', { hostDeviceId: guestHost.deviceId, preferredTransports: ['lan', 'p2p', 'relay'] })
+    const guestIncoming = await guestHostWire.next('connect.incoming')
+    expect(guestIncoming.fastLan).toBeUndefined()
+    guestHostWire.send('connect.accepted', { connectionId: guestIncoming.connectionId })
+    const guestAccepted = await guestClientWire.next('connect.accepted')
+    expect(guestAccepted.connectionId).toBe(guestIncoming.connectionId)
+    expect(guestAccepted.fastLan).toBeUndefined()
   })
 })
 
