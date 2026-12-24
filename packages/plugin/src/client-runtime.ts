@@ -42,6 +42,7 @@ import {
   CodexVirtualHarness,
   discoverCodexVirtualWorkspaces,
 } from './codex/virtual-harness.js'
+import { codexImageDimensions } from './codex/codex-image-codec.js'
 import type { ResolvedConfig } from './config.js'
 import type { HostWebServerLike } from './control-route.js'
 import { registerControlRoute } from './control-route.js'
@@ -925,7 +926,7 @@ export class ClientModeRuntime {
 
   async listRemoteWorkspaces(targetDeviceId: string, signal?: AbortSignal): Promise<RemoteWorkspaceView[]> {
     const remote = await this.ensureConnected(targetDeviceId, signal)
-    return readRemoteWorkspaceBaseline(new RemoteTypertGateway(remote.client), signal)
+    return readRemoteWorkspaceBaseline(new RemoteTypertGateway(remote.client), signal, 'recent')
   }
 
   async discoverToolWebServices(targetDeviceId: string, signal: AbortSignal): Promise<{ ports: number[] }> {
@@ -1041,7 +1042,7 @@ export class ClientModeRuntime {
     if (!remote.features.codex) {
       throw new ClientModeError('FEATURE_NOT_SUPPORTED', 'The selected Host does not provide CodeX workspaces.')
     }
-    return discoverCodexVirtualWorkspaces(new CodexRemoteClient(remote.client), signal)
+    return discoverCodexVirtualWorkspaces(new CodexRemoteClient(remote.client), signal, 'recent')
   }
 
   async openCodexWorkspace(
@@ -1355,8 +1356,12 @@ export class ClientModeRuntime {
           || bytes.length === 0 || bytes.length > 20 * 1024 * 1024) {
           throw new ClientModeError('INVALID_MESSAGE', 'The CodeX image is unsupported or exceeds the image limit.')
         }
+        const dimensions = codexImageDimensions(mediaType, data)
+        if (!dimensions) throw new ClientModeError('INVALID_MESSAGE', 'The CodeX image dimensions are invalid.')
         virtual.registerDesktopUpload(session.sessionId, receiptId, { type: 'image', mediaType, data })
-        return { status: 200, json: { ok: true, value: { receiptId, file: { attachmentId: receiptId, name, bytes: bytes.length } } } }
+        return { status: 200, json: { ok: true, value: {
+          receiptId, image: { attachmentId: receiptId, name, mediaType, bytes: bytes.length, ...dimensions },
+        } } }
       }
       const uploaded = await uploadRemoteBuffer(remote.client, session.sessionId, name, bytes, signal, assertCurrent, remote.features)
       assertCurrent()
