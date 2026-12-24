@@ -71,12 +71,14 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
    */
   function useFooterLane(wide: boolean): [(node: HTMLElement | null) => void, FooterForm] {
     const [form, setForm] = React.useState<FooterForm>(wide ? 'label' : 'icon')
-    const [node, setNode] = React.useState<HTMLElement | null>(null)
-    React.useEffect(() => {
-      if (node === null) return undefined
-      return watchFooterLane(node, () => wide, next => setForm(previous => (previous === next ? previous : next)))
-    }, [wide, node])
-    return [setNode, wide ? form : 'icon']
+    // Release the observer synchronously when React removes the entry. A
+    // passive effect cleanup can run after the slot's mutation notification.
+    const stop = React.useRef<(() => void) | undefined>(undefined)
+    const attach = React.useCallback((node: HTMLElement | null) => {
+      stop.current?.()
+      stop.current = node === null ? undefined : watchFooterLane(node, () => wide, setForm)
+    }, [wide])
+    return [attach, wide ? form : 'icon']
   }
 
   /**
@@ -111,7 +113,6 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
     wide: boolean
     control: <T>(endpoint: string, payload?: unknown) => Promise<T>
     statusFeed: StatusFeed<RemoteStatus>
-    openAgents?: () => void
     subscribeOpen: (listener: () => void) => () => void
     preferredQrProvider: OAuthProvider
     sidebarEntry: SidebarEntryPreference
@@ -1357,7 +1358,13 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
     const remoteLabel = reauth ? t('clientSignInAgain') : status?.mode === 'remote'
       ? t('activeRemote', { name: status.target?.name ?? t('host') })
       : t('remoteEntry')
+    const remoteScopeHint = status?.mode === 'remote'
+      ? t('remotePluginScopeHint', { name: status.target?.name ?? t('host') })
+      : undefined
     const remoteActionLabel = !reauth && status?.mode === 'remote'
+      ? `${remoteLabel} · ${t('remoteScopeBadge')}`
+      : remoteLabel
+    const remoteExitLabel = !reauth && status?.mode === 'remote'
       ? `${remoteLabel} · ${t('exitRemote')}`
       : remoteLabel
     const visibleFolders = directory?.entries.filter(entry => !entry.hidden) ?? []
@@ -1553,19 +1560,27 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
       return React.createElement('div', {
         ...(options.ref === undefined ? {} : { ref: options.ref }),
         className: `dshRemoteSidebarEntry${remoteActive ? ' isActive' : ''}${entryLabelled ? ' isWide' : ' isRail'}${localUpdateAvailable ? ' hasUpdate' : ''}${options.inAccountRow ? ' isAccountRow' : ''}`,
+        ...(remoteScopeHint === undefined || !entryLabelled ? {} : { 'data-scope-hint': remoteScopeHint }),
       },
-        React.createElement(remoteActive && entryLabelled && !reauth ? 'div' : 'button', {
-          ...(remoteActive && entryLabelled && !reauth ? {} : {
-            type: 'button',
-            disabled: remoteActive && busy,
-            onClick: () => void (remoteActive && !reauth ? openLocalWorkspaces() : show()),
-          }),
+        React.createElement('button', {
+          type: 'button',
+          disabled: remoteActive && busy,
+          onClick: () => void (remoteActive && !reauth && !entryLabelled ? openLocalWorkspaces() : show()),
           className: 'dshRemoteModeButton',
-          title: entryLabelled ? remoteLabel : remoteActionLabel,
-          'aria-label': entryLabelled ? remoteLabel : remoteActionLabel,
+          title: remoteActive
+            ? (entryLabelled ? remoteLabel : remoteExitLabel)
+            : (entryLabelled ? remoteLabel : remoteActionLabel),
+          'aria-label': remoteActive
+            ? (entryLabelled ? remoteActionLabel : remoteExitLabel)
+            : (entryLabelled ? remoteLabel : remoteActionLabel),
         }, computerIcon, entryLabelled
-          ? React.createElement('span', { className: 'dshRemoteSidebarLabel' }, remoteLabel)
-          : null, entryLabelled ? updateSuffix : updateDot),
+          ? React.createElement(React.Fragment, null,
+            React.createElement('span', { className: 'dshRemoteSidebarLabel' }, remoteLabel),
+            remoteActive ? React.createElement('span', { className: 'dshRemoteScopeBadge' }, t('remoteScopeBadge')) : null)
+          : null, entryLabelled ? updateSuffix : updateDot,
+        remoteActive && !entryLabelled && !localUpdateAvailable
+          ? React.createElement('span', { className: 'dshRemoteScopeDot', 'aria-hidden': true })
+          : null),
         remoteActive && entryLabelled ? React.createElement('button', {
           type: 'button',
           className: 'dshRemoteExitLink',
@@ -1623,10 +1638,6 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
                 React.createElement('path', { d: 'M8 1 10 5.5 15 6 11.3 9.4 12.3 14.4 8 12 3.7 14.4 4.7 9.4 1 6 6 5.5Z', stroke: 'currentColor', strokeLinejoin: 'round', fill: 'none' })))) : null),
           showHeaderDescription ? React.createElement('p', null, selectedHostDetails ?? t(status?.host?.pairingHostOnly ? 'pairingHostOnly' : 'remoteDescription')) : null,
           React.createElement('div', { className: 'dshRemotePageActions' },
-            props.openAgents ? React.createElement('button', {
-              type: 'button', className: 'dshRemotePageBack',
-              onClick: () => { setOpen(false); props.openAgents?.() },
-            }, t('agents')) : null,
             selectedHost === undefined ? null : React.createElement('button', {
               type: 'button',
               className: 'dshRemotePageBack',
@@ -1658,6 +1669,10 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
             disabled: busy,
             onClick: () => void openLocalWorkspaces(),
           }, t('openLocalWorkspaces')) : null,
+          status?.mode === 'remote' ? React.createElement('p', {
+            className: 'dshRemoteNotice',
+            role: 'note',
+          }, t('remotePluginScopeHint', { name: status.target?.name ?? t('host') })) : null,
           React.createElement(React.Fragment, null,
             needsAuthorization === undefined && busy ? loginLoading(React, t('checkingConnection')) : null,
             needsAuthorization ? React.createElement('section', { className: `dshRemoteEnable${singlePasswordOnly ? ' isSinglePassword' : ''}` },
