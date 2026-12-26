@@ -67,10 +67,33 @@ const savedMembershipSchema = z.object({
   revoked: z.boolean(),
 })
 const accountSchema = z.object({ salt: z.string(), verifier: z.string(), isAdmin: z.boolean(), createdAt: z.number() })
+// Cross-account Agent Share (fork server side; upstream open-source server
+// has none). Invites are keyed by the SHA-256 of the one-time code so a
+// leaked state file cannot redeem them. Grants bind one Host of the sharing
+// account to one Client of another account; they never create membership.
+const agentShareInviteSchema = z.object({
+  hostDeviceId: z.string().min(1).max(128),
+  hostAccount: z.string().min(1).max(320),
+  createdAt: z.number().int().positive().safe(),
+  expiresAt: z.number().int().positive().safe(),
+})
+const agentShareGrantSchema = z.object({
+  grantId: z.string().min(1).max(128),
+  hostDeviceId: z.string().min(1).max(128),
+  hostAccount: z.string().min(1).max(320),
+  clientDeviceId: z.string().min(1).max(128),
+  clientAccount: z.string().min(1).max(320),
+  createdAt: z.number().int().positive().safe(),
+  expiresAt: z.number().int().positive().safe(),
+})
+export const AGENT_SHARE_INVITE_TTL_MS = 10 * 60_000
+export const AGENT_SHARE_GRANT_TTL_MS = 30 * 24 * 3600_000
+export const AGENT_SHARE_MAX_GRANTS_PER_ACCOUNT = 5
+export const AGENT_SHARE_LEASE_MS = 180_000
 // Upstream pairing-recovery records (#1094): sessionId -> sealed session.
 // In the fork they live alongside the accounts table in the same v2 file.
 const pairingsSchema = z.record(z.string().uuid(), z.string())
-const stateSchemaV2 = z.object({ version: z.literal(2), accounts: z.record(z.string(), accountSchema), pairings: pairingsSchema.optional(), devices: z.record(z.string(), savedDeviceSchema), memberships: z.record(z.string(), savedMembershipSchema).optional(), tokens: z.record(z.string(), tokenSchema) })
+const stateSchemaV2 = z.object({ version: z.literal(2), accounts: z.record(z.string(), accountSchema), pairings: pairingsSchema.optional(), devices: z.record(z.string(), savedDeviceSchema), memberships: z.record(z.string(), savedMembershipSchema).optional(), agentShareInvites: z.record(z.string(), agentShareInviteSchema).optional(), agentShareGrants: z.record(z.string(), agentShareGrantSchema).optional(), tokens: z.record(z.string(), tokenSchema) })
 // Upstream single-account files: v1, or v2 once pairing persistence landed
 // (#1094). Both migrate into the fork v2 shape on load.
 const stateSchemaV1 = z.object({ version: z.union([z.literal(1), z.literal(2)]), account: z.string(), salt: z.string(), verifier: z.string(), pairings: pairingsSchema.optional(), devices: z.record(z.string(), savedDeviceSchema), memberships: z.record(z.string(), savedMembershipSchema).optional(), tokens: z.record(z.string(), tokenSchema) })
@@ -82,8 +105,14 @@ export interface AccountInfo { email: string; isAdmin: boolean; createdAt: numbe
 // In-memory state is always normalized (constructor fills any missing
 // account fields), so devices/tokens here carry a definite account even
 // though the on-disk schema keeps it optional for older files.
-type StateV2 = { version: 2; accounts: Record<string, AccountRecord>; pairings?: Record<string, string>; devices: Record<string, SavedDevice>; memberships?: Record<string, SavedMembership>; tokens: Record<string, SavedToken> }
-type SaveSnapshot = { pairings?: Record<string, string>; devices?: Record<string, SavedDevice>; memberships?: Record<string, SavedMembership>; tokens?: Record<string, SavedToken> }
+export type SavedAgentShareGrant = z.infer<typeof agentShareGrantSchema>
+type SavedAgentShareInvite = z.infer<typeof agentShareInviteSchema>
+export interface AgentShareGrantView {
+  grantId: string; hostDeviceId: string; hostName: string; hostIdentityKey: string
+  clientDeviceId: string; clientName: string; createdAt: number; expiresAt: number
+}
+type StateV2 = { version: 2; accounts: Record<string, AccountRecord>; pairings?: Record<string, string>; devices: Record<string, SavedDevice>; memberships?: Record<string, SavedMembership>; agentShareInvites?: Record<string, SavedAgentShareInvite>; agentShareGrants?: Record<string, SavedAgentShareGrant>; tokens: Record<string, SavedToken> }
+type SaveSnapshot = { pairings?: Record<string, string>; devices?: Record<string, SavedDevice>; memberships?: Record<string, SavedMembership>; agentShareInvites?: Record<string, SavedAgentShareInvite>; agentShareGrants?: Record<string, SavedAgentShareGrant>; tokens?: Record<string, SavedToken> }
 type SaveOptions = { fromTouchTimer?: boolean }
 export type IssuedTokens = { accessToken: string; refreshToken: string; accessTokenExpiresAt: number; refreshTokenExpiresAt: number }
 
@@ -170,6 +199,7 @@ export class Store {
   private touchDirty = false
   onInvalidate: (id: string) => void = () => {}
   onRevokePair: (hostId: string, clientId: string) => void = () => {}
+  onAgentShareRevoke: (grantId: string) => void = () => {}
   onPersistError: (error: unknown) => void = error => {
     const { errorName, errorCode } = redactPersistError(error)
     console.error('Store background save failed:', errorCode ? `${errorName} (${errorCode})` : errorName)
@@ -275,12 +305,16 @@ export class Store {
       const memberships = snapshot?.memberships ?? this.state.memberships
       const tokens = snapshot?.tokens ?? this.state.tokens
       const pairings = snapshot?.pairings ?? this.state.pairings
+      const agentShareInvites = snapshot?.agentShareInvites ?? this.state.agentShareInvites
+      const agentShareGrants = snapshot?.agentShareGrants ?? this.state.agentShareGrants
       const header = JSON.stringify({
         ...(pairings && Object.keys(pairings).length > 0 ? { pairings } : {}),
         version: this.state.version,
         accounts: this.state.accounts,
         devices,
         ...(memberships && Object.keys(memberships).length > 0 ? { memberships } : {}),
+        ...(agentShareInvites && Object.keys(agentShareInvites).length > 0 ? { agentShareInvites } : {}),
+        ...(agentShareGrants && Object.keys(agentShareGrants).length > 0 ? { agentShareGrants } : {}),
       })
       const tokenKeys = Object.keys(tokens)
       const parts: string[] = [header.slice(0, -1), ',"tokens":{']
@@ -392,14 +426,29 @@ export class Store {
           || session.mobileCredentials?.account === key
         if (!touchesAccount) candidatePairings[session.sessionId] = this.state.pairings![session.sessionId]!
       }
-      await this.save({ pairings: candidatePairings, devices: candidateDevices, memberships: candidateMemberships, tokens: candidateTokens })
+      const candidateInvites: Record<string, SavedAgentShareInvite> = {}
+      for (const [k, invite] of Object.entries(this.state.agentShareInvites ?? {})) {
+        if (invite.hostAccount !== key && !deviceIdSet.has(invite.hostDeviceId)) candidateInvites[k] = invite
+      }
+      const candidateGrants: Record<string, SavedAgentShareGrant> = {}
+      const droppedGrantIds: string[] = []
+      for (const [k, grant] of Object.entries(this.state.agentShareGrants ?? {})) {
+        if (grant.hostAccount !== key && grant.clientAccount !== key
+          && !deviceIdSet.has(grant.hostDeviceId) && !deviceIdSet.has(grant.clientDeviceId)) {
+          candidateGrants[k] = grant
+        } else droppedGrantIds.push(grant.grantId)
+      }
+      await this.save({ pairings: candidatePairings, devices: candidateDevices, memberships: candidateMemberships, agentShareInvites: candidateInvites, agentShareGrants: candidateGrants, tokens: candidateTokens })
       for (const id of deviceIds) {
         const d = this.state.devices[id]
         if (d) d.revoked = true
       }
       this.state.pairings = candidatePairings
       this.state.memberships = candidateMemberships
+      this.state.agentShareInvites = candidateInvites
+      this.state.agentShareGrants = candidateGrants
       this.state.tokens = candidateTokens
+      for (const grantId of droppedGrantIds) this.onAgentShareRevoke(grantId)
       delete this.state.accounts[key]
       // The account row itself was removed after the save above, so persist
       // once more to make the deletion durable.
@@ -582,6 +631,111 @@ export class Store {
       await this.save({ memberships: candidateMemberships })
       this.state.memberships = candidateMemberships
       this.onRevokePair(hostId, clientId)
+    })
+  }
+
+  // -- cross-account Agent Share (fork) -----------------------------------
+  private agentShareDeviceOk(d: SavedDevice | undefined, role: 'host' | 'client'): d is SavedDevice {
+    return d !== undefined && !d.revoked && d.descriptor.role === role
+      && this.accountKindOf(d) === 'standard' && !this.isPairingRestricted(d)
+      && Object.hasOwn(this.state.accounts, d.account)
+  }
+  private pruneAgentShares(now: number, invites: Record<string, SavedAgentShareInvite>, grants: Record<string, SavedAgentShareGrant>): void {
+    for (const [k, invite] of Object.entries(invites)) if (invite.expiresAt <= now) delete invites[k]
+    for (const [k, grant] of Object.entries(grants)) if (grant.expiresAt <= now) delete grants[k]
+  }
+  private agentShareView(grant: SavedAgentShareGrant): AgentShareGrantView | undefined {
+    const host = this.getRaw(grant.hostDeviceId)
+    const client = this.getRaw(grant.clientDeviceId)
+    if (!this.agentShareDeviceOk(host, 'host') || !this.agentShareDeviceOk(client, 'client')) return undefined
+    if (host.account !== grant.hostAccount || client.account !== grant.clientAccount) return undefined
+    return {
+      grantId: grant.grantId,
+      hostDeviceId: grant.hostDeviceId, hostName: host.descriptor.name, hostIdentityKey: host.descriptor.identityKey,
+      clientDeviceId: grant.clientDeviceId, clientName: client.descriptor.name,
+      createdAt: grant.createdAt, expiresAt: grant.expiresAt,
+    }
+  }
+  /** Active grant for exactly this client+host pair, or undefined. */
+  agentShareGrantFor(grantId: string, clientDeviceId: string, hostDeviceId: string): SavedAgentShareGrant | undefined {
+    const grant = Object.hasOwn(this.state.agentShareGrants ?? {}, grantId) ? this.state.agentShareGrants![grantId] : undefined
+    if (!grant || grant.expiresAt <= Date.now()) return undefined
+    if (grant.clientDeviceId !== clientDeviceId || grant.hostDeviceId !== hostDeviceId) return undefined
+    return this.agentShareView(grant) ? grant : undefined
+  }
+  async createAgentShareInvite(hostDeviceId: string, authorize: () => SavedDevice): Promise<{ code: string; expiresAt: number }> {
+    return this.enqueue(async () => {
+      const host = authorize()
+      if (host.descriptor.deviceId !== hostDeviceId || !this.agentShareDeviceOk(host, 'host')) {
+        throw new ApiError('AGENT_SHARE_FORBIDDEN', 403)
+      }
+      const now = Date.now()
+      const invites = { ...(this.state.agentShareInvites ?? {}) }
+      const grants = { ...(this.state.agentShareGrants ?? {}) }
+      this.pruneAgentShares(now, invites, grants)
+      const code = secret()
+      const expiresAt = now + AGENT_SHARE_INVITE_TTL_MS
+      invites[hash(code)] = { hostDeviceId, hostAccount: host.account, createdAt: now, expiresAt }
+      await this.save({ agentShareInvites: invites, agentShareGrants: grants })
+      this.state.agentShareInvites = invites
+      this.state.agentShareGrants = grants
+      return { code, expiresAt }
+    })
+  }
+  async acceptAgentShareInvite(code: string, clientDeviceId: string, authorize: () => SavedDevice): Promise<AgentShareGrantView> {
+    return this.enqueue(async () => {
+      const client = authorize()
+      if (client.descriptor.deviceId !== clientDeviceId || !this.agentShareDeviceOk(client, 'client')) {
+        throw new ApiError('AGENT_SHARE_FORBIDDEN', 403)
+      }
+      const now = Date.now()
+      const invites = { ...(this.state.agentShareInvites ?? {}) }
+      const grants = { ...(this.state.agentShareGrants ?? {}) }
+      this.pruneAgentShares(now, invites, grants)
+      const invite = invites[hash(code)]
+      // Uniform denial: unknown, expired and consumed codes look identical.
+      if (!invite) throw new ApiError('AGENT_SHARE_FORBIDDEN', 403)
+      const host = this.getRaw(invite.hostDeviceId)
+      if (!this.agentShareDeviceOk(host, 'host') || host.account !== invite.hostAccount
+        || host.account === client.account) {
+        throw new ApiError('AGENT_SHARE_FORBIDDEN', 403)
+      }
+      const activeForAccount = Object.values(grants).filter(g => g.hostAccount === host.account).length
+      if (activeForAccount >= AGENT_SHARE_MAX_GRANTS_PER_ACCOUNT) throw new ApiError('AGENT_SHARE_LIMIT', 409)
+      const grant: SavedAgentShareGrant = {
+        grantId: randomUUID(),
+        hostDeviceId: host.descriptor.deviceId, hostAccount: host.account,
+        clientDeviceId: client.descriptor.deviceId, clientAccount: client.account,
+        createdAt: now, expiresAt: now + AGENT_SHARE_GRANT_TTL_MS,
+      }
+      delete invites[hash(code)]
+      grants[grant.grantId] = grant
+      await this.save({ agentShareInvites: invites, agentShareGrants: grants })
+      this.state.agentShareInvites = invites
+      this.state.agentShareGrants = grants
+      return this.agentShareView(grant)!
+    })
+  }
+  listAgentShares(device: SavedDevice, kind: 'received' | 'created'): AgentShareGrantView[] {
+    const now = Date.now()
+    return Object.values(this.state.agentShareGrants ?? {})
+      .filter(g => g.expiresAt > now && (kind === 'received'
+        ? g.clientDeviceId === device.descriptor.deviceId
+        : g.hostDeviceId === device.descriptor.deviceId))
+      .map(g => this.agentShareView(g))
+      .filter((v): v is AgentShareGrantView => v !== undefined)
+      .sort((a, b) => a.createdAt - b.createdAt)
+  }
+  async revokeAgentShare(grantId: string, account: string): Promise<void> {
+    await this.enqueue(async () => {
+      const grants = { ...(this.state.agentShareGrants ?? {}) }
+      const grant = grants[grantId]
+      // Only the sharing account may revoke; others see not-found.
+      if (!grant || grant.hostAccount !== account) throw new ApiError('AGENT_SHARE_FORBIDDEN', 403)
+      delete grants[grantId]
+      await this.save({ agentShareGrants: grants })
+      this.state.agentShareGrants = grants
+      this.onAgentShareRevoke(grantId)
     })
   }
 

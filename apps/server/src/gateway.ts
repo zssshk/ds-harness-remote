@@ -3,6 +3,8 @@ import type { Server } from 'node:http'
 import type { P2pSignaling } from './p2p.js'
 import { WebSocket, WebSocketServer } from 'ws'
 import {
+  AGENT_SHARE_CAPABILITY,
+  AGENT_SHARE_SCOPE,
   ATTENTION_SIGNAL_CAPABILITY,
   ICE_PREFETCH_CAPABILITY,
   FAST_LAN_CAPABILITY,
@@ -21,7 +23,7 @@ import {
   type RelayPayload,
   type TransportSelectedPayload,
 } from '@ds-harness-remote/protocol'
-import { ApiError, Store } from './store.js'
+import { AGENT_SHARE_LEASE_MS, ApiError, Store } from './store.js'
 import { Logger, type LogLevel } from './logger.js'
 import { normalizeGatewayOptions, normalizeMaxFramesPerSec, parseWebrtcFallbackTimeoutMs, type GatewayTimingOptions } from './config.js'
 
@@ -52,8 +54,8 @@ type ConnectionState = 'awaiting_hello' | 'authenticated' | 'closing' | 'closed'
 // Fork: `account` is the owning account (email or dsh-device:<uuid>);
 // upstream #1091 adds `modern` for multi-host link handling; upstream LAN
 // fast connect adds `fastLan` on Link (gateway-selected, Host cannot forge).
-type Peer = { ws: WebSocket; id: string; account: string; role: 'host' | 'client'; capabilities: string[]; version: string; modern: boolean; lastPong: number; pendingNonces: string[]; evictedTombstoneUntil?: number }
-type Link = { fastLan: boolean; id: string; host: string; client: string; hostPeer: Peer; clientPeer: Peer; stage: 'pending' | 'accepted' | 'handshake' | 'ready'; created: number; counters: Map<string, number>; preferredTransports: TransportName[]; iceCandidates: number }
+type Peer = { ws: WebSocket; id: string; account: string; role: 'host' | 'client'; capabilities: string[]; version: string; modern: boolean; lastPong: number; pendingNonces: string[]; evictedTombstoneUntil?: number; share?: { grantId: string; hostDeviceId: string } }
+type Link = { fastLan: boolean; id: string; host: string; client: string; hostPeer: Peer; clientPeer: Peer; stage: 'pending' | 'accepted' | 'handshake' | 'ready'; created: number; counters: Map<string, number>; preferredTransports: TransportName[]; iceCandidates: number; share?: { grantId: string; leaseExpiresAt: number; nextRenewAt: number } }
 type DroppedLink = { host: string; client: string; expiresAt: number; droppedFrames: number }
 type HostAttentionState = { digest?: AttentionDigest; lastRevision: number; tokens: number; lastRefillAt: number }
 
@@ -192,6 +194,11 @@ export class Gateway {
 
     store.onInvalidate = id => this.disconnect(id, 'AUTH_INVALID')
     store.onRevokePair = (hostId, clientId) => this.disconnectPair(hostId, clientId, 'MEMBERSHIP_REQUIRED')
+    store.onAgentShareRevoke = grantId => {
+      for (const link of [...this.links.values()]) {
+        if (link.share?.grantId === grantId) this.drop(link, 'AGENT_SHARE_REVOKED')
+      }
+    }
     server.on('upgrade', (req, socket, head) => {
       const path = requestPath(req.url)
       // The route still requires an exact match: a query string is rejected
@@ -244,8 +251,20 @@ export class Gateway {
         if (peer.pendingNonces.length > 2) peer.pendingNonces.shift()
         this.send(peer, createControlFrame('ping', { nonce }))
       }
-      for (const link of this.links.values()) {
-        if (link.stage !== 'ready' && Date.now() - link.created > 30_000) this.drop(link, 'CONNECTION_FAILED')
+      for (const link of [...this.links.values()]) {
+        if (link.stage !== 'ready' && Date.now() - link.created > 30_000) { this.drop(link, 'CONNECTION_FAILED'); continue }
+        if (link.share) {
+          const now = Date.now()
+          const grant = this.store.agentShareGrantFor(link.share.grantId, link.client, link.host)
+          if (!grant) { this.drop(link, 'AGENT_SHARE_REVOKED'); continue }
+          if (now >= link.share.nextRenewAt && this.isPeerActive(link.hostPeer)) {
+            link.share.leaseExpiresAt = Math.min(now + AGENT_SHARE_LEASE_MS, grant.expiresAt)
+            link.share.nextRenewAt = now + 60_000
+            this.send(link.hostPeer, createControlFrame('agent-share.lease', {
+              connectionId: link.id, grantId: link.share.grantId, leaseExpiresAt: link.share.leaseExpiresAt,
+            }))
+          }
+        }
       }
       this.pruneDroppedLinks(Date.now())
     }, this.heartbeatIntervalMs)
@@ -355,7 +374,7 @@ export class Gateway {
   private drop(link: Link, code: string): void {
     this.links.delete(link.id)
     this.recordDroppedLink(link)
-    const retryable = code !== 'MEMBERSHIP_REQUIRED'
+    const retryable = code !== 'MEMBERSHIP_REQUIRED' && code !== 'AGENT_SHARE_REVOKED' && code !== 'AGENT_SHARE_FORBIDDEN'
     if (this.isPeerActive(link.hostPeer) && link.hostPeer.modern) {
       this.send(link.hostPeer, createControlFrame('error', { code, message: code, connectionId: link.id, retryable }))
     }
@@ -451,6 +470,7 @@ export class Gateway {
         ? SUPPORTED_TRANSPORTS.filter(capability => capability !== 'transport.turn' || this.turnEnabled)
         : ['transport.relay']),
       ATTENTION_SIGNAL_CAPABILITY,
+      AGENT_SHARE_CAPABILITY,
     ]
   }
   private negotiatedCapabilities(offered: readonly string[]): string[] {
@@ -571,6 +591,14 @@ export class Gateway {
           const device = saved.descriptor
           if (device.deviceId !== p.deviceId || device.role !== p.role) throw new ApiError('AUTH_INVALID')
           if (!p.protocols.includes(1)) throw new ApiError('UNSUPPORTED_VERSION')
+          // Agent Share: a dedicated client socket bound to one grant+host.
+          // The protocol schema already forbids recovery tickets here.
+          if (p.share !== undefined) {
+            if (device.role !== 'client' || !p.capabilities.includes(AGENT_SHARE_CAPABILITY)
+              || !this.store.agentShareGrantFor(p.share.grantId, device.deviceId, p.share.hostDeviceId)) {
+              throw new ApiError('AGENT_SHARE_FORBIDDEN')
+            }
+          }
           // Re-assert the state: if the deadline fired while credentials were
           // checked, the timeout wins and none of the side effects below run.
           if (state !== 'awaiting_hello') return
@@ -599,6 +627,7 @@ export class Gateway {
             modern: device.role === 'host' ? isModernHostPeer(peerVersion, p.capabilities) : true,
             lastPong: Date.now(),
             pendingNonces: [],
+            ...(p.share !== undefined ? { share: { grantId: p.share.grantId, hostDeviceId: p.share.hostDeviceId } } : {}),
           }
           if (peer.role === 'client') {
             let sockets = this.clientSockets.get(peer.id)
@@ -700,11 +729,25 @@ export class Gateway {
       const request = frame.payload as ConnectRequestPayload
       if (peer.role !== 'client') throw new ApiError('MEMBERSHIP_REQUIRED')
       const targetDevice = this.store.getRaw(request.hostDeviceId)
+      // Agent Share: hello binding and connect grant must agree exactly;
+      // a share socket may not drop the grant or change target, and a
+      // normal socket may not present one.
+      let shareGrant: ReturnType<Store['agentShareGrantFor']>
+      if (peer.share !== undefined || request.grantId !== undefined) {
+        shareGrant = peer.share !== undefined && request.grantId === peer.share.grantId
+          && request.hostDeviceId === peer.share.hostDeviceId
+          ? this.store.agentShareGrantFor(peer.share.grantId, peer.id, request.hostDeviceId)
+          : undefined
+        if (!shareGrant) {
+          this.send(peer, createControlFrame('error', { code: 'AGENT_SHARE_FORBIDDEN', message: 'AGENT_SHARE_FORBIDDEN', retryable: false }))
+          return
+        }
+      }
       // Fork account isolation: another account's host falls through to the
       // HOST_OFFLINE branch below; only same-account targets fail here with
       // MEMBERSHIP_REQUIRED. No connectionId yet, so send the error frame
       // instead of throwing, which would close the Client's other Host links.
-      if (targetDevice && targetDevice.account === peer.account
+      if (!shareGrant && targetDevice && targetDevice.account === peer.account
         && (targetDevice.revoked || !this.store.membershipFor(peer.id, request.hostDeviceId))) {
         this.send(peer, createControlFrame('error', { code: 'MEMBERSHIP_REQUIRED', message: 'MEMBERSHIP_REQUIRED', retryable: false }))
         return
@@ -723,8 +766,15 @@ export class Gateway {
       const host = this.peers.get(request.hostDeviceId)
       // A host of another account is indistinguishable from an offline host:
       // the client must not learn that it exists.
-      if (!targetDevice || !host || host.role !== 'host' || host.account !== peer.account) { this.send(peer, createControlFrame('error', { code: 'HOST_OFFLINE', message: 'Host is offline.', retryable: true })); return }
-      this.store.get(host.id, peer.account)
+      if (!targetDevice || !host || host.role !== 'host' || (!shareGrant && host.account !== peer.account)) { this.send(peer, createControlFrame('error', { code: 'HOST_OFFLINE', message: 'Host is offline.', retryable: true })); return }
+      if (shareGrant) {
+        if (!host.capabilities.includes(AGENT_SHARE_CAPABILITY) || !peer.capabilities.includes(AGENT_SHARE_CAPABILITY)) {
+          this.send(peer, createControlFrame('error', { code: 'AGENT_SHARE_FORBIDDEN', message: 'AGENT_SHARE_FORBIDDEN', retryable: false }))
+          return
+        }
+      } else {
+        this.store.get(host.id, peer.account)
+      }
       if (!request.preferredTransports.includes('relay') || !peer.capabilities.includes('transport.relay') || !host.capabilities.includes('transport.relay')) throw new ApiError('CAPABILITY_NOT_SUPPORTED')
       // The link coordinates only transports both peers actually advertised;
       // the Host receives the same intersection so it never sees a transport
@@ -756,8 +806,9 @@ export class Gateway {
           this.drop(old, 'CONNECTION_REPLACED')
         }
       }
+      const now = Date.now()
       const link: Link = {
-        fastLan: preferredTransports.includes('lan') && peer.capabilities.includes(FAST_LAN_CAPABILITY)
+        fastLan: !shareGrant && preferredTransports.includes('lan') && peer.capabilities.includes(FAST_LAN_CAPABILITY)
           && host.capabilities.includes(FAST_LAN_CAPABILITY),
         id: randomUUID(),
         host: host.id,
@@ -765,17 +816,26 @@ export class Gateway {
         hostPeer: host,
         clientPeer: peer,
         stage: 'pending',
-        created: Date.now(),
+        created: now,
         counters: new Map(),
         preferredTransports,
         iceCandidates: 0,
+        ...(shareGrant ? {
+          share: {
+            grantId: shareGrant.grantId,
+            leaseExpiresAt: Math.min(now + AGENT_SHARE_LEASE_MS, shareGrant.expiresAt),
+            nextRenewAt: now + 60_000,
+          },
+        } : {}),
       }
       this.links.set(link.id, link)
       this.send(host, createControlFrame('connect.incoming', {
         connectionId: link.id,
         clientDeviceId: peer.id,
-        clientIdentityKey: this.store.get(peer.id, host.account).descriptor.identityKey,
-        authorization: 'account',
+        clientIdentityKey: this.store.getRaw(peer.id)!.descriptor.identityKey,
+        ...(shareGrant && link.share
+          ? { authorization: 'agent-share' as const, grantId: shareGrant.grantId, scope: AGENT_SHARE_SCOPE, leaseExpiresAt: link.share.leaseExpiresAt }
+          : { authorization: 'account' as const }),
         preferredTransports: link.preferredTransports,
         ...(link.fastLan && { fastLan: true }),
       }))
@@ -790,7 +850,14 @@ export class Gateway {
     if (!link || (peer !== link.hostPeer && peer !== link.clientPeer)) throw new ApiError('CONNECTION_NOT_FOUND')
     const other = peer === link.hostPeer ? link.clientPeer : link.hostPeer
     const otherId = other.id
-    this.store.get(otherId, peer.account)
+    if (link.share) {
+      if (!this.store.agentShareGrantFor(link.share.grantId, link.client, link.host)) {
+        this.drop(link, 'AGENT_SHARE_REVOKED')
+        return
+      }
+    } else {
+      this.store.get(otherId, peer.account)
+    }
     if (!this.isPeerActive(other)) throw new ApiError('CONNECTION_FAILED')
     if (frame.type === 'connect.accepted' || frame.type === 'connect.rejected') {
       if (peer !== link.hostPeer || link.stage !== 'pending') throw new ApiError('INVALID_MESSAGE')

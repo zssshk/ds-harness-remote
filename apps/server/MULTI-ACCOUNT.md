@@ -98,3 +98,14 @@ curl -X POST https://dsh.allclb.com/api/v1/auth/password \
 - 配对会话持久化（上游 #1094）：会话记录密封后存在 state 的 `pairings` 里，与授权同一次落盘，重启后可恢复领取结果。密封钥匙由环境变量的 bootstrap 密码派生（不进 state 文件，state 泄漏开不了记录）；轮换该密码会使旧记录不可解，启动时直接丢弃、设备重新配对即可，不影响已登记设备与令牌。删账号时该账号的配对记录一并清除。
 - 上游单账号 state（v1，或带 `pairings` 的 v2）迁移到 fork v2 时，`ownerAccount` 归一为 `account`，membership 原样保留，token 归属跟随设备所有者；上游密封的配对记录钥匙不同，迁移后丢弃。
 - 关闭配对：`DSH_SERVER_DEVICE_PAIRING_ENABLED=0`（默认开启，关闭时清掉已存的配对记录）。
+
+## 跨账号 Agent Share（fork 服务端）
+
+上游开源 `apps/server` 无 Agent Share 服务端（协议 §9.1 只给多账号 Server 定义），本 fork 按多账号隔离自接：
+
+- `POST /api/v1/agent-shares/invites`（Host 设备 bearer）发一次性邀请码，有效 10 分钟，state 里只存其 SHA-256。
+- `POST /api/v1/agent-shares/invites/accept`（另一账号 Client 设备 bearer）原子消耗邀请码并签发 Grant，有效 30 天；同账号接受被拒（走普通 membership）。按分享账号合计有效 Grant 上限 5 个，超限 `AGENT_SHARE_LIMIT`。
+- `GET /api/v1/agent-shares/created|received` 分别供分享 Host / 接收 Client 查询有效 Grant。
+- `DELETE /api/v1/agent-shares/{grantId}` 仅分享账号的 Web 会话可撤销，撤销立即断开在用分享链（`AGENT_SHARE_REVOKED`）。
+- 网关：分享 Client 须在 hello 带 `share:{grantId,hostDeviceId}` 并声明 `agent-share-v1`，`connect.request` 必须带同一 `grantId`；`connect.incoming` 给 Host `authorization:"agent-share"`、scope `dsh-agent-share/sshDevice` 与最长 180 秒租约，网关约每 60 秒发 `agent-share.lease` 续租并持续重验 Grant。分享链不建 membership、不开普通设备详情，Host 侧仍只放行 `plugin.stream` 到该 scope。
+- 单网关部署不实现 `/api/v1/routing/hosts/{id}?grantId=` 分线发现，客户端 404 后回落到配置的 Server origin，授权校验在 hello/connect 两步完成。

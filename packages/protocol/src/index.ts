@@ -507,6 +507,7 @@ export interface ControlFrameByteLimits {
 }
 
 export interface HelloPayload {
+  share?: { grantId: string; hostDeviceId: string }
   recoveryTickets?: string[]
   role: 'host' | 'client'
   deviceId: string

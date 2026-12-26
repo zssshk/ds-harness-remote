@@ -565,6 +565,36 @@ export function createRemoteServer(config: Config) {
       // Self-hosted memberships can be revoked, but cannot be temporarily suspended.
       json(res, 200, { items, unavailableDeviceIds: [] }); return
     }
+    // Cross-account Agent Share (fork server side). Device bearer on both
+    // sides; the invite code is one-time and never logged or put in a URL.
+    if (method === 'POST' && path === '/api/v1/agent-shares/invites') {
+      const source = deviceAuth(req)
+      rate(`agent-share-invite:${source.descriptor.deviceId}`, 20)
+      const { hostDeviceId } = z.object({ hostDeviceId: z.string().min(1).max(128) }).strict().parse(await body(req))
+      const invite = await store.createAgentShareInvite(hostDeviceId, () => deviceAuth(req))
+      json(res, 200, invite); return
+    }
+    if (method === 'POST' && path === '/api/v1/agent-shares/invites/accept') {
+      const source = deviceAuth(req)
+      rate(`agent-share-accept:${source.descriptor.deviceId}`, 20)
+      rate(`agent-share-accept-ip:${client}`, 60)
+      const { code, clientDeviceId } = z.object({ code: z.string().min(1).max(128), clientDeviceId: z.string().min(1).max(128) }).strict().parse(await body(req))
+      const grant = await store.acceptAgentShareInvite(code, clientDeviceId, () => deviceAuth(req))
+      json(res, 200, grant); return
+    }
+    if (method === 'GET' && (path === '/api/v1/agent-shares/received' || path === '/api/v1/agent-shares/created')) {
+      const source = deviceAuth(req)
+      const kind = path.endsWith('/received') ? 'received' : 'created'
+      if ((kind === 'received') !== (source.descriptor.role === 'client')) throw new ApiError('AGENT_SHARE_FORBIDDEN', 403)
+      json(res, 200, { items: store.listAgentShares(source, kind) }); return
+    }
+    const agentShareMatch = /^\/api\/v1\/agent-shares\/([^/]+)$/.exec(path)
+    if (method === 'DELETE' && agentShareMatch) {
+      // Web session of the sharing account only (protocol §9.1).
+      const session = accountAuth(req)
+      await store.revokeAgentShare(decodeURIComponent(agentShareMatch[1]!), session.account)
+      json(res, 200, { ok: true }); return
+    }
     if (method === 'GET' && path === '/api/v1/devices') {
       const source = deviceAuth(req)
       // listVisibleHosts enforces client role and, via the account-scoped
