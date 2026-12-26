@@ -1,6 +1,7 @@
 import { ControlLease } from './control-lease.js'
 import { waitForRelayCapacity } from './websocket-backpressure.js'
 import {
+  AGENT_SHARE_CAPABILITY,
   DEFAULT_HEARTBEAT_INTERVAL_MS,
   FAST_LAN_CAPABILITY,
   FAST_LAN_TIMEOUT_MS,
@@ -57,6 +58,7 @@ export interface AdaptiveTransportOptions {
   accessToken: string
   refreshAccessToken?: () => Promise<string>
   targetDeviceId: string
+  grantId?: string
   capabilities?: string[]
   preferredTransports?: Array<'lan' | 'p2p' | 'turn' | 'relay'>
   /** Caller has a recent authenticated LAN path on a local-capable network. */
@@ -97,8 +99,10 @@ export interface AdaptiveDisconnectDiagnostic {
 
 export interface AdaptiveConnectionDetails {
   fastLan?: 'hit' | 'miss'
-  /** Milestones since socket creation, except ICE fetch and Noise which are phase durations. */
+  /** Milestones since socket creation, except Relay socket, attach, ICE fetch and Noise which are phase durations. */
   timings?: {
+    relaySocketOpenMs?: number
+    relayAttachMs?: number
     controlReadyMs?: number
     acceptedMs?: number
     clientIceMs?: number
@@ -237,6 +241,9 @@ export class AdaptiveTransport extends BaseTransport {
           accessToken: this.options.accessToken,
           protocols: [PROTOCOL_VERSION],
           capabilities: this.offered,
+          ...(this.options.grantId === undefined ? {} : {
+            share: { grantId: this.options.grantId, hostDeviceId: this.options.targetDeviceId },
+          }),
         })
       }
       socket.onerror = () => {
@@ -408,7 +415,11 @@ export class AdaptiveTransport extends BaseTransport {
           return
         }
         this.timings.controlReadyMs = Math.round(performance.now() - this.dialStarted)
+        if (this.options.grantId !== undefined && !this.negotiatedCapabilities.includes(AGENT_SHARE_CAPABILITY)) {
+          throw new Error('Agent sharing unavailable')
+        }
         this.sendControl('connect.request', {
+          ...(this.options.grantId === undefined ? {} : { grantId: this.options.grantId }),
           hostDeviceId: this.options.targetDeviceId,
           preferredTransports,
         })
@@ -419,6 +430,9 @@ export class AdaptiveTransport extends BaseTransport {
         const payload = frame.payload as Partial<ConnectAcceptedPayload>
         if (typeof payload.connectionId !== 'string' || payload.connectionId.length === 0) {
           throw new Error('connect.accepted did not include a connectionId')
+        }
+        if (this.options.grantId !== undefined && (payload.recoveryTicket || payload.relayRecoveryTicket)) {
+          throw new Error('Unexpected share recovery ticket')
         }
         this.timings.acceptedMs = Math.round(performance.now() - this.dialStarted)
         this.connectionId = payload.connectionId
@@ -867,6 +881,8 @@ export class AdaptiveTransport extends BaseTransport {
 
   private async openDataSocket(assignment: RelayAssignment): Promise<void> {
     if (this.connectionId === undefined || this.dataSocket !== undefined) return
+    const socketStarted = performance.now()
+    let attachStarted = socketStarted
     const socket = new WebSocket(assignment.relayEndpoint!)
     socket.binaryType = 'arraybuffer'
     this.dataSocket = socket
@@ -884,6 +900,8 @@ export class AdaptiveTransport extends BaseTransport {
       this.dataSocketTimer = timer
       socket.onopen = () => {
         if (this.dataSocket !== socket) return
+        attachStarted = performance.now()
+        this.timings.relaySocketOpenMs = Math.round(attachStarted - socketStarted)
         socket.send(encodeRelayDataFrame(createRelayDataFrame('relay.attach', {
           connectionId: this.connectionId,
           deviceId: this.options.deviceId,
@@ -902,6 +920,7 @@ export class AdaptiveTransport extends BaseTransport {
               throw new Error('Relay data attach assignment mismatch')
             }
             clearTimer()
+            this.timings.relayAttachMs = Math.round(performance.now() - attachStarted)
             this.dataReady = true
             resolve()
             return

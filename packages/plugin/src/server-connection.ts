@@ -1,3 +1,4 @@
+import { AgentShareLease } from './agent-share.js'
 import { createHash } from 'node:crypto'
 import { RelaySendPacer, waitForRelayCapacity, SerialSend, ControlLease } from '@ds-harness-remote/webrtc'
 import {
@@ -7,6 +8,9 @@ import {
   toBase64Url,
 } from '@ds-harness-remote/crypto'
 import {
+  AGENT_SHARE_CAPABILITY,
+  AGENT_SHARE_SCOPE,
+  agentShareLeaseSchema,
   ATTENTION_SIGNAL_CAPABILITY,
   DEFAULT_HEARTBEAT_INTERVAL_MS,
   DEFAULT_PREVIOUS_LEG_DRAIN_MS,
@@ -89,8 +93,9 @@ interface PendingTunnel {
   relayRecoveryTicket?: string
   lease?: ControlLease
   connectionId: string
-  membershipId: string
-  peer: TrustedPeer
+  membershipId?: string
+  share?: AgentShareLease
+  peer: TrustedPeer | Pick<TrustedPeer, 'deviceId' | 'publicKey'>
   preferredTransports: ConnectIncomingPayload['preferredTransports']
   noise: NoiseIkSession
   transport: 'negotiating' | SelectedTransport
@@ -145,6 +150,7 @@ export class HostServerConnection {
   private authRecoveryAttempted = false
   private rtcFactory?: RtcPeerConnectionFactory
   private negotiatedCapabilities: string[] = ['transport.relay']
+  private serverWebRtcEnabled = true
   private controlFrameLimits: ControlFrameByteLimits = {}
   private gatewayBaseUrl?: string
   private heartbeatIntervalMs = DEFAULT_HEARTBEAT_INTERVAL_MS
@@ -337,6 +343,7 @@ export class HostServerConnection {
     const offeredCapabilities = this.rtcFactoryProvider === undefined || this.config.forceRelay
       ? [RELAY_RESUME_CAPABILITY, ATTENTION_SIGNAL_CAPABILITY, 'transport.relay', 'transport.relay.attach', ...this.hostCapabilities()]
       : [FAST_LAN_CAPABILITY, ICE_PREFETCH_CAPABILITY, WEBRTC_RESUME_CAPABILITY, RELAY_RESUME_CAPABILITY, ATTENTION_SIGNAL_CAPABILITY, 'transport.lan', 'transport.p2p', 'transport.turn', 'transport.relay', 'transport.relay.attach', ...this.hostCapabilities()]
+    offeredCapabilities.push(AGENT_SHARE_CAPABILITY)
     const recoveryTickets = [...this.tunnels.values()].flatMap(tunnel => tunnel.lease?.recoveryTicket() ?? []).slice(0, 64)
     let socket: WebSocketLike
     try { socket = this.createWebSocket(websocketUrl(gatewayBaseUrl)) }
@@ -423,6 +430,8 @@ export class HostServerConnection {
           return
         }
         closing = true
+        // Revoke data-plane access before waiting for queued control frames.
+        for (const tunnel of this.tunnels.values()) tunnel.share?.stop()
         reroute = event.code === 1013 && event.reason === 'rediscover gateway'
         clearLiveness()
         const closeSemantics = classifyControlClose(event.code, event.reason)
@@ -637,6 +646,9 @@ export class HostServerConnection {
           const preview = decodeControl(event.data, this.controlFrameLimits)
           if (preview.type === 'error') {
             const payload = requireControlError(preview.payload)
+            if (payload.code === 'AGENT_SHARE_REVOKED' && payload.connectionId !== undefined) {
+              this.tunnels.get(payload.connectionId)?.share?.stop()
+            }
             if (payload.code === 'DEVICE_REVOKED' || payload.connectionId === undefined) {
               socketError = payload.code
               if (payload.code !== 'AUTH_INVALID' && payload.code !== 'TOKEN_EXPIRED') {
@@ -662,6 +674,7 @@ export class HostServerConnection {
               maxRelayFrameBytes: payload.maxRelayFrameBytes,
             }
             this.negotiatedCapabilities = acceptNegotiatedCapabilities(offeredCapabilities, payload.capabilities)
+            this.serverWebRtcEnabled = payload.webrtcEnabled !== false
             if (!this.negotiatedCapabilities.some(capability =>
               capability === 'transport.relay'
               || capability === 'transport.lan'
@@ -677,7 +690,7 @@ export class HostServerConnection {
             // Warm the RTC backend right away: loading it lazily inside the
             // first signal.offer handler added seconds to every first WebRTC
             // negotiation and blocked the control frame queue.
-            if (this.rtcFactory === undefined && this.rtcFactoryProvider !== undefined && !this.config.forceRelay) {
+            if (this.rtcFactory === undefined && this.rtcFactoryProvider !== undefined && !this.config.forceRelay && this.canUseWebRtc()) {
               void this.rtcFactoryProvider().then(factory => {
                 if (factory !== undefined) this.rtcFactory ??= factory
               }).catch(() => undefined)
@@ -702,6 +715,7 @@ export class HostServerConnection {
           if (!acknowledged && (frame.type !== 'error' || requireControlError(frame.payload).connectionId !== undefined)) {
             throw new ControlConnectionError('INVALID_MESSAGE', 'Server sent a frame before hello.ack.')
           }
+          if (closing && frame.type === 'connect.incoming') return
           await this.handleFrame(frame)
           if (!acknowledged && !closing) closeSocket(4001, socketError ?? 'hello rejected')
         }).catch(error => {
@@ -754,6 +768,11 @@ export class HostServerConnection {
       this.sendControl('pong', { nonce })
       return
     }
+    if (frame.type === 'agent-share.lease') {
+      const lease = agentShareLeaseSchema.parse(frame.payload)
+      this.tunnels.get(lease.connectionId)?.share?.renew(lease.grantId, lease.leaseExpiresAt, frame.timestamp)
+      return
+    }
     if (frame.type === 'connection.lease.ack') {
       const ack = frame.payload as ConnectionLeaseAck
       this.tunnels.get(ack.connectionId)?.lease?.acknowledge(ack)
@@ -761,7 +780,7 @@ export class HostServerConnection {
     }
     if (frame.type === 'pong') return
     if (frame.type === 'connect.incoming') {
-      await this.handleConnectIncoming(requireConnectIncoming(frame.payload))
+      await this.handleConnectIncoming(requireConnectIncoming(frame.payload), frame.timestamp)
       return
     }
     if (frame.type === 'secure.handshake') {
@@ -775,7 +794,7 @@ export class HostServerConnection {
       return
     }
     if (frame.type === 'signal.offer') {
-      if (!this.canUseWebRtc()) {
+      if (!this.hasNegotiatedWebRtcCapability()) {
         throw new ControlConnectionError('INVALID_MESSAGE', 'Server forwarded WebRTC signaling without negotiating it.')
       }
       // RTC backend loading and the TURN credential fetch must not block the
@@ -840,75 +859,97 @@ export class HostServerConnection {
     throw new ControlConnectionError('INVALID_MESSAGE', `Unexpected Server control frame: ${frame.type}`)
   }
 
-  private async handleConnectIncoming(payload: ConnectIncomingPayload): Promise<void> {
+  private async handleConnectIncoming(payload: ConnectIncomingPayload, issuedAt: number): Promise<void> {
     const sourceSocket = this.socket
-    if (payload.fastLan && (!this.negotiatedCapabilities.includes(FAST_LAN_CAPABILITY)
+    if (payload.fastLan && (!this.canUseWebRtc() || !this.negotiatedCapabilities.includes(FAST_LAN_CAPABILITY)
       || !this.negotiatedCapabilities.includes('transport.lan') || !payload.preferredTransports.includes('lan')
       || this.config.forceRelay)) {
       this.sendControl('connect.rejected', { connectionId: payload.connectionId })
       return
     }
-    let descriptor: AuthorizedPeerDevice
-    try {
-      descriptor = await this.api.deviceFor(payload.clientDeviceId)
-    } catch (error) {
-      if (this.socket !== sourceSocket) return
+    let peer: Pick<TrustedPeer, 'deviceId' | 'publicKey'>
+    let membershipId: string | undefined
+    let share: AgentShareLease | undefined
+    if (this.tunnels.has(payload.connectionId)) {
       this.sendControl('connect.rejected', { connectionId: payload.connectionId })
-      this.logger.warn('connection rejected by account authorization', {
-        clientDeviceId: shortId(payload.clientDeviceId),
-        code: errorCode(error),
-        ...(error instanceof ServerApiError && error.phase !== undefined ? { phase: error.phase } : {}),
-        ...(error instanceof ServerApiError && error.reason !== undefined ? { reason: error.reason } : {}),
-        ...(error instanceof ServerApiError && error.status !== undefined ? { status: error.status } : {}),
-      })
       return
     }
-    if (this.socket !== sourceSocket) return
-    if (descriptor.role !== 'client' || descriptor.deviceId !== payload.clientDeviceId
-      || descriptor.identityKey !== payload.clientIdentityKey) {
-      this.sendControl('connect.rejected', { connectionId: payload.connectionId })
-      this.logger.warn('connection rejected by peer identity validation', {
-        clientDeviceId: shortId(payload.clientDeviceId),
-      })
-      return
-    }
-    const existing = this.identities.trustedPeer(descriptor.deviceId)
-    const stalePin = existing !== undefined && existing.publicKey !== descriptor.identityKey
-    // A stale pin means the peer re-authorized with the account and obtained a new
-    // identity key. descriptor.identityKey has already been validated against the
-    // account directory above, so rotating the pin for the same membership is safe
-    // when the operator opts in via config.rotatePinnedPeerKey.
-    const rotateStalePin = stalePin
-      && this.config.rotatePinnedPeerKey
-      && existing.membershipId === descriptor.membershipId
-    if (stalePin && !rotateStalePin) {
-      this.sendControl('connect.rejected', { connectionId: payload.connectionId })
-      this.logger.warn('connection rejected by pinned peer identity', {
-        clientDeviceId: shortId(payload.clientDeviceId),
-      })
-      return
-    }
-    if (rotateStalePin) {
-      this.logger.warn('rotating pinned peer identity for same-membership device', {
-        clientDeviceId: shortId(payload.clientDeviceId),
-      })
-    }
-    const peer = existing !== undefined && !stalePin
-      && existing.membershipId === descriptor.membershipId
-      && existing.name === descriptor.name
-      && existing.platform === descriptor.platform
-      ? existing
-      : await this.identities.trustPeer({
-          deviceId: descriptor.deviceId,
-          name: descriptor.name,
-          platform: descriptor.platform,
-          publicKey: descriptor.identityKey,
-          membershipId: descriptor.membershipId,
+    if (payload.authorization === 'agent-share') {
+      if (!this.negotiatedCapabilities.includes(AGENT_SHARE_CAPABILITY)
+        || payload.scope !== AGENT_SHARE_SCOPE || !payload.grantId || !payload.leaseExpiresAt) {
+        this.sendControl('connect.rejected', { connectionId: payload.connectionId })
+        return
+      }
+      share = new AgentShareLease(payload, payload.grantId, payload.leaseExpiresAt, () => {
+        if (this.tunnels.get(payload.connectionId)?.share === share) void this.dropTunnel(payload.connectionId, 'AGENT_SHARE_REVOKED')
+      }, issuedAt)
+      if (!share.valid()) {
+        share.stop()
+        this.sendControl('connect.rejected', { connectionId: payload.connectionId })
+        return
+      }
+      peer = { deviceId: payload.clientDeviceId, publicKey: payload.clientIdentityKey }
+    } else {
+      let descriptor: AuthorizedPeerDevice
+      try {
+        descriptor = await this.api.deviceFor(payload.clientDeviceId)
+      } catch (error) {
+        if (this.socket !== sourceSocket) return
+        this.sendControl('connect.rejected', { connectionId: payload.connectionId })
+        this.logger.warn('connection rejected by account authorization', {
+          clientDeviceId: shortId(payload.clientDeviceId),
+          code: errorCode(error),
+          ...(error instanceof ServerApiError && error.phase !== undefined ? { phase: error.phase } : {}),
+          ...(error instanceof ServerApiError && error.reason !== undefined ? { reason: error.reason } : {}),
+          ...(error instanceof ServerApiError && error.status !== undefined ? { status: error.status } : {}),
         })
+        return
+      }
+      if (this.socket !== sourceSocket) return
+      if (descriptor.role !== 'client' || descriptor.deviceId !== payload.clientDeviceId
+        || descriptor.identityKey !== payload.clientIdentityKey) {
+        this.sendControl('connect.rejected', { connectionId: payload.connectionId })
+        this.logger.warn('connection rejected by peer identity validation', {
+          clientDeviceId: shortId(payload.clientDeviceId),
+        })
+        return
+      }
+      membershipId = descriptor.membershipId
+      const existing = this.identities.trustedPeer(descriptor.deviceId)
+      const stalePin = existing !== undefined && existing.publicKey !== descriptor.identityKey
+      // A stale pin means the peer re-authorized with the account and obtained a new
+      // identity key. descriptor.identityKey has already been validated against the
+      // account directory above, so rotating the pin for the same membership is safe
+      // when the operator opts in via config.rotatePinnedPeerKey.
+      const rotateStalePin = stalePin
+        && this.config.rotatePinnedPeerKey
+        && existing.membershipId === descriptor.membershipId
+      if (stalePin && !rotateStalePin) {
+        this.sendControl('connect.rejected', { connectionId: payload.connectionId })
+        this.logger.warn('connection rejected by pinned peer identity', {
+          clientDeviceId: shortId(payload.clientDeviceId),
+        })
+        return
+      }
+      if (rotateStalePin) {
+        this.logger.warn('rotating pinned peer identity for same-membership device', {
+          clientDeviceId: shortId(payload.clientDeviceId),
+        })
+      }
+      peer = existing !== undefined && !stalePin
+        && existing.membershipId === descriptor.membershipId
+        && existing.name === descriptor.name
+        && existing.platform === descriptor.platform
+        ? existing
+        : await this.identities.trustPeer({
+            deviceId: descriptor.deviceId,
+            name: descriptor.name,
+            platform: descriptor.platform,
+            publicKey: descriptor.identityKey,
+            membershipId: descriptor.membershipId,
+          })
+    }
     if (this.socket !== sourceSocket) return
-    const previous = this.tunnels.get(payload.connectionId)
-    previous?.iceRequest?.controller.abort()
-    previous?.noise.destroy()
     const noise = new NoiseIkSession({
       role: 'responder',
       localPrivateKey: this.identity.privateKey,
@@ -921,7 +962,8 @@ export class HostServerConnection {
       recoveryTicket: this.negotiatedCapabilities.includes(WEBRTC_RESUME_CAPABILITY) ? payload.recoveryTicket : undefined,
       relayRecoveryTicket: this.negotiatedCapabilities.includes(RELAY_RESUME_CAPABILITY) ? payload.relayRecoveryTicket : undefined,
       connectionId: payload.connectionId,
-      membershipId: descriptor.membershipId,
+      membershipId,
+      share,
       peer,
       preferredTransports: payload.preferredTransports,
       fastLan: payload.fastLan,
@@ -933,8 +975,9 @@ export class HostServerConnection {
     }
     this.tunnels.set(payload.connectionId, tunnel)
     this.sendControl('connect.accepted', { connectionId: payload.connectionId })
-    if (!tunnel.fastLan && !this.config.forceRelay && this.rtcFactoryProvider && this.negotiatedCapabilities.includes(ICE_PREFETCH_CAPABILITY)
-      && tunnel.preferredTransports.some(t => t !== 'relay' && this.negotiatedCapabilities.includes(`transport.${t}`))) {
+    if (!tunnel.fastLan && !this.config.forceRelay && this.rtcFactoryProvider
+      && this.negotiatedCapabilities.includes(ICE_PREFETCH_CAPABILITY)
+      && this.tunnelAllowsWebRtc(tunnel)) {
       void this.startIceRequest(tunnel, true)
     }
   }
@@ -1007,6 +1050,9 @@ export class HostServerConnection {
     const transmit = viaWebRtc
       ? (ciphertext: Uint8Array) => tunnel.rtc!.send(ciphertext)
       : (ciphertext: Uint8Array) => this.sendRelay(tunnel, ciphertext)
+    const allowTransportUpgrade = this.rtcFactoryProvider !== undefined
+      && !this.config.forceRelay
+      && this.tunnelAllowsWebRtc(tunnel)
     const channel: ServerNoiseChannel = new ServerNoiseChannel(tunnel, transmit, async () => {
       // The connection controller may close the channel directly. If it still
       // owns this tunnel, clean up its transport without re-entering the
@@ -1014,6 +1060,7 @@ export class HostServerConnection {
       if (this.tunnels.get(tunnel.connectionId) !== tunnel) return
       this.notifyTunnelClosed(tunnel)
       this.tunnels.delete(tunnel.connectionId)
+      tunnel.share?.stop()
       tunnel.lease?.stop()
       try {
         await tunnel.rtc?.close()
@@ -1030,7 +1077,7 @@ export class HostServerConnection {
       tunnel.dataSocket = undefined
       tunnel.dataReady = false
       dataSocket?.close()
-    }, mode, this.rtcFactoryProvider === undefined || this.config.forceRelay ? undefined : (publishEvent: (message: RemoteMessage) => Promise<void>): TransportUpgradeHost => new TransportUpgradeHost({
+    }, mode, !allowTransportUpgrade ? undefined : (publishEvent: (message: RemoteMessage) => Promise<void>): TransportUpgradeHost => new TransportUpgradeHost({
       connectionId: tunnel.connectionId,
       peerDeviceId: tunnel.peer.deviceId,
       currentMode: () => channel.mode,
@@ -1120,7 +1167,9 @@ export class HostServerConnection {
       logger: this.logger,
     }))
     tunnel.channel = channel
-    await this.connections.accept(channel)
+    if (tunnel.share) await this.connections.accept(channel, tunnel.share)
+    else await this.connections.accept(channel)
+    if (this.tunnels.get(tunnel.connectionId) !== tunnel || (tunnel.share && !tunnel.share.valid())) return
     // Publish the responder handshake only after the channel is registered.
     // The Client starts its first RPC as soon as step 2 arrives; sending the
     // reply earlier lets WebRTC deliver that RPC while tunnel.channel is still
@@ -1208,9 +1257,13 @@ export class HostServerConnection {
       this.logger.warn('duplicate webrtc offer ignored', { connectionId: shortId(tunnel.connectionId) })
       return
     }
-    if (this.config.forceRelay) {
-      // Device-level forced degradation (webrtc plan §11).
-      this.logger.warn('webrtc offer ignored: forceRelay is enabled', { connectionId: shortId(tunnel.connectionId) })
+    if (this.config.forceRelay || !this.serverWebRtcEnabled) {
+      // Device-level or server-advertised relay-only mode (webrtc plan §11):
+      // ignore the offer so only this tunnel falls back to Relay.
+      this.logger.warn(
+        this.config.forceRelay ? 'webrtc offer ignored: forceRelay is enabled' : 'webrtc offer ignored: server disabled WebRTC',
+        { connectionId: shortId(tunnel.connectionId) },
+      )
       return
     }
     tunnel.rtcOfferCount = (tunnel.rtcOfferCount ?? 0) + 1
@@ -1314,11 +1367,12 @@ export class HostServerConnection {
   }
 
   private handleSignalIce(payload: SignalIcePayload): void {
-    if (!this.canUseWebRtc()) {
+    if (!this.hasNegotiatedWebRtcCapability()) {
       throw new ControlConnectionError('INVALID_MESSAGE', 'Server forwarded WebRTC signaling without negotiating it.')
     }
     const tunnel = this.tunnels.get(payload.connectionId)
     if (tunnel === undefined || payload.targetDeviceId !== this.identity.deviceId) return
+    if (this.config.forceRelay || !this.serverWebRtcEnabled) return
     const rtc = tunnel.rtc
     if (rtc !== undefined) {
       rtc.handleSignal({ type: 'ice', candidate: payload.candidate })
@@ -1354,6 +1408,25 @@ export class HostServerConnection {
         'INVALID_MESSAGE',
         `Client selected unnegotiated transport: ${payload.transport}`,
       )
+    }
+    if (payload.transport !== 'relay' && !this.serverWebRtcEnabled) {
+      this.logger.warn('client selected WebRTC while server disabled WebRTC', {
+        connectionId: shortId(tunnel.connectionId),
+        peerDeviceId: shortId(tunnel.peer.deviceId),
+        transport: payload.transport,
+      })
+      await this.dropTunnel(tunnel.connectionId, 'CAPABILITY_NOT_SUPPORTED')
+      if (this.socket?.readyState === 1) {
+        try {
+          this.sendControl('error', {
+            code: 'CAPABILITY_NOT_SUPPORTED',
+            message: 'WebRTC is disabled by the server.',
+            retryable: false,
+            connectionId: tunnel.connectionId,
+          })
+        } catch { /* control socket already closed */ }
+      }
+      return
     }
     if (payload.transport === 'relay') {
       const rtc = tunnel.rtc
@@ -1410,10 +1483,20 @@ export class HostServerConnection {
     await this.resumePendingHandshake(tunnel)
   }
 
-  private canUseWebRtc(): boolean {
+  private hasNegotiatedWebRtcCapability(): boolean {
     return this.negotiatedCapabilities.includes('transport.lan')
       || this.negotiatedCapabilities.includes('transport.p2p')
       || this.negotiatedCapabilities.includes('transport.turn')
+  }
+
+  private canUseWebRtc(): boolean {
+    return this.serverWebRtcEnabled && this.hasNegotiatedWebRtcCapability()
+  }
+
+  private tunnelAllowsWebRtc(tunnel: Pick<PendingTunnel, 'preferredTransports'>): boolean {
+    return this.canUseWebRtc() && Array.isArray(tunnel.preferredTransports) && tunnel.preferredTransports.some(
+      transport => transport !== 'relay' && this.negotiatedCapabilities.includes(`transport.${transport}`),
+    )
   }
 
   private sendRtcSignal(tunnel: PendingTunnel, signal: RtcSignal): void {
@@ -1761,6 +1844,7 @@ export class HostServerConnection {
     this.tunnels.clear()
     await Promise.all(tunnels.map(async tunnel => {
       tunnel.iceRequest?.controller.abort()
+      tunnel.share?.stop()
       tunnel.lease?.stop()
       tunnel.abortDataSocketOpen?.()
       tunnel.relayPacer?.close()
@@ -1785,6 +1869,7 @@ export class HostServerConnection {
     this.notifyTunnelClosed(tunnel)
     this.tunnels.delete(connectionId)
     tunnel.iceRequest?.controller.abort()
+    tunnel.share?.stop()
     tunnel.lease?.stop()
     tunnel.abortDataSocketOpen?.()
     tunnel.relayPacer?.close()
@@ -2129,6 +2214,7 @@ export class ServerNoiseChannel implements AuthenticatedPeerChannel {
         if (this.closed) throw new Error('secure channel is closed')
         if (this.tunnel.lease && !this.tunnel.lease.valid()) throw new Error('Control lease expired')
         for (const plaintext of this.outgoing.encode(encoded)) {
+          if (this.tunnel.share && !this.tunnel.share.valid()) throw new Error('Share lease expired')
           if (this.closed) throw new Error('Secure channel closed')
           const ciphertext = this.tunnel.noise.encrypt(plaintext)
           const frameCounter = Number(this.tunnel.noise.sendingCounter() - 1n)
@@ -2167,6 +2253,7 @@ export class ServerNoiseChannel implements AuthenticatedPeerChannel {
   }
 
   receive(counter: number | undefined, ciphertext: Uint8Array, _source?: RtcDataChannelTransport): void {
+    if (this.tunnel.share && !this.tunnel.share.valid()) return
     if (this.tunnel.lease && !this.tunnel.lease.valid()) return
     if (this.closed) return
     if (counter !== undefined) {
@@ -2358,7 +2445,7 @@ function requireHelloAck(value: unknown): HelloAckPayload {
 function requireConnectIncoming(value: unknown): ConnectIncomingPayload {
   const payload = requireObject(value)
   if (typeof payload.connectionId !== 'string' || typeof payload.clientDeviceId !== 'string'
-    || typeof payload.clientIdentityKey !== 'string' || payload.authorization !== 'account'
+    || typeof payload.clientIdentityKey !== 'string' || (payload.authorization !== 'account' && payload.authorization !== 'agent-share')
     || !Array.isArray(payload.preferredTransports)) {
     throw new ControlConnectionError('INVALID_MESSAGE', 'connect.incoming payload is invalid.')
   }

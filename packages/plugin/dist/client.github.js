@@ -1729,10 +1729,13 @@ Minimum version required to store current data is: ` + bestVersion + `.
       if ((init?.method ?? source?.method ?? "GET").toUpperCase() !== "POST") return original(input, init);
       let signal = AbortSignal.any([init?.signal ?? source?.signal ?? new AbortController().signal, AbortSignal.timeout(6e4)]), status = await control("status", {}, signal);
       if (status.mode !== "remote" || !status.connected) throw new Error2("Remote Host is disconnected. Reconnect before uploading a file.");
-      if (status.backend !== void 0 && status.backend !== "harness" && status.backend !== "codex") throw new Error2("Remote attachment receipts require a Harness or CodeX session.");
       let sessionId = url.searchParams.get("sessionId"), mediaType = url.searchParams.get("mediaType");
       if (!sessionId || mediaType !== null && !["image/png", "image/jpeg", "image/webp", "image/gif"].includes(mediaType))
         throw new Error2("A Session and a supported image media type, when provided, are required.");
+      if (status.backend && status.backend !== "harness") {
+        let prefix = status.backend === "antigravity" ? "acp" : status.backend;
+        if (!sessionId.startsWith(prefix + ":")) throw new Error2("The selected upload backend changed.");
+      }
       let reader = (source ? new Request(source, init) : new Request(url, init)).body?.getReader(), abortRead = () => {
         reader?.cancel(signal.reason).catch(() => {
         });
@@ -1754,7 +1757,7 @@ Minimum version required to store current data is: ` + bestVersion + `.
       signal.throwIfAborted();
       let binary = "";
       for (let chunk of chunks) for (let i = 0; i < chunk.length; i += 32768) binary += String.fromCharCode(...chunk.subarray(i, i + 32768));
-      let result = await control("plugin.route", { route: "api/session/uploadFileBinary", targetDeviceId: status.target?.deviceId, body: {
+      let result = await control("plugin.route", { route: "api/session/uploadFileBinary", targetDeviceId: status.target?.deviceId, backend: status.backend, body: {
         endpoint: mediaType === null ? "file" : "image",
         payload: {
           sessionId,
@@ -1830,7 +1833,7 @@ If a code was sent, recover the original submission without changing it.`,
     remoteToolsSaved: "Remote Tools setting saved.",
     remoteRpcAllowlist: "Additional plugin RPC endpoints",
     remoteRpcPlugins: "Third-party plugin access",
-    remoteRpcPluginHint: "Only built-in DS Bot operations are enabled by default. Review new RPC and HTTP endpoints after upgrades.",
+    remoteRpcPluginHint: "Only built-in DS Bot operations are enabled by default. Review new RPC, HTTP and stream endpoints after upgrades.",
     remoteRpcEmpty: "No eligible interfaces found. Check that the plugin is enabled locally and refresh after restarting.",
     remoteRpcAdvanced: "Advanced settings",
     remoteRpcManual: "Manual RPC allowlist",
@@ -1874,12 +1877,6 @@ If a code was sent, recover the original submission without changing it.`,
     sidebarEntryStandard: "Standard",
     sidebarEntryCompact: "Compact",
     sidebarEntrySaved: "Sidebar entry style saved.",
-    composerKeys: "Web composer keys",
-    composerKeysHint: "Choose how Enter sends or inserts a newline in the Web composer on this device.",
-    composerKeysEnterSend: "Enter sends, Shift+Enter newline",
-    composerKeysEnterNewline: "Enter newline, Ctrl/Cmd+Enter sends",
-    composerKeysCtrlEnterNewline: "Ctrl/Cmd+Enter newline",
-    composerKeysSaved: "Composer key setting saved.",
     taskNotifications: "Desktop alerts",
     taskNotificationsHint: "Get alerts when tasks need input or end. Stay connected for remote alerts.",
     taskNotificationsSaved: "Task notification setting saved.",
@@ -2356,7 +2353,7 @@ DSH Go \u626B\u7801\u6682\u4E0D\u652F\u6301\u591A\u53F0\u8BBE\u5907\u63A7\u5236\
     remoteToolsSaved: "Remote Tools \u8BBE\u7F6E\u5DF2\u4FDD\u5B58\u3002",
     remoteRpcAllowlist: "\u7B2C\u4E09\u65B9\u63D2\u4EF6 RPC \u767D\u540D\u5355",
     remoteRpcPlugins: "\u7B2C\u4E09\u65B9\u63D2\u4EF6\u6388\u6743",
-    remoteRpcPluginHint: "\u9ED8\u8BA4\u53EA\u5F00\u653E DS Bot \u7684\u5185\u7F6E\u64CD\u4F5C\u3002\u5176\u4ED6\u63D2\u4EF6\u548C\u5347\u7EA7\u540E\u65B0\u589E\u7684 RPC\u3001HTTP \u63A5\u53E3\u9700\u624B\u52A8\u6388\u6743\u3002",
+    remoteRpcPluginHint: "\u9ED8\u8BA4\u53EA\u5F00\u653E DS Bot \u7684\u5185\u7F6E\u64CD\u4F5C\u3002\u5176\u4ED6\u63D2\u4EF6\u548C\u5347\u7EA7\u540E\u65B0\u589E\u7684 RPC\u3001HTTP\u3001\u6D41 \u63A5\u53E3\u9700\u624B\u52A8\u6388\u6743\u3002",
     remoteRpcEmpty: "\u672A\u53D1\u73B0\u53EF\u6388\u6743\u7684\u63D2\u4EF6\u63A5\u53E3\u3002\u8BF7\u786E\u8BA4\u63D2\u4EF6\u5DF2\u5728\u672C\u673A\u542F\u7528\uFF0C\u5E76\u5728\u91CD\u542F\u540E\u5237\u65B0\u3002",
     remoteRpcAdvanced: "\u9AD8\u7EA7\u8BBE\u7F6E",
     remoteRpcManual: "\u624B\u52A8\u914D\u7F6E RPC \u767D\u540D\u5355",
@@ -2400,12 +2397,6 @@ DSH Go \u626B\u7801\u6682\u4E0D\u652F\u6301\u591A\u53F0\u8BBE\u5907\u63A7\u5236\
     sidebarEntryStandard: "\u6807\u51C6",
     sidebarEntryCompact: "\u7B80\u6D01",
     sidebarEntrySaved: "\u4FA7\u680F\u5165\u53E3\u6837\u5F0F\u5DF2\u4FDD\u5B58\u3002",
-    composerKeys: "Web \u8F93\u5165\u6846\u6309\u952E",
-    composerKeysHint: "\u8BBE\u7F6E\u6B64\u8BBE\u5907 Web \u8F93\u5165\u6846\u4E2D Enter \u53D1\u9001\u6216\u6362\u884C\uFF1B\u4EC5\u5F71\u54CD\u5F53\u524D\u6D4F\u89C8\u5668\u3002",
-    composerKeysEnterSend: "Enter \u53D1\u9001\uFF0CShift+Enter \u6362\u884C",
-    composerKeysEnterNewline: "Enter \u6362\u884C\uFF0CCtrl/Cmd+Enter \u53D1\u9001",
-    composerKeysCtrlEnterNewline: "Ctrl/Cmd+Enter \u6362\u884C",
-    composerKeysSaved: "\u8F93\u5165\u6846\u6309\u952E\u8BBE\u7F6E\u5DF2\u4FDD\u5B58\u3002",
     taskNotifications: "\u684C\u9762\u4EFB\u52A1\u63D0\u9192",
     taskNotificationsHint: "\u4EFB\u52A1\u5F85\u786E\u8BA4\u6216\u7ED3\u675F\u65F6\u63D0\u9192\u3002\u8FDC\u7A0B\u4EFB\u52A1\u9700\u4FDD\u6301\u8FDE\u63A5\u3002",
     taskNotificationsSaved: "\u4EFB\u52A1\u63D0\u9192\u8BBE\u7F6E\u5DF2\u4FDD\u5B58\u3002",
@@ -2882,7 +2873,7 @@ DSH Go \u626B\u7801\u6682\u4E0D\u652F\u6301\u591A\u53F0\u8BBE\u5907\u63A7\u5236\
     remoteToolsSaved: "\u041D\u0430\u0441\u0442\u0440\u043E\u0439\u043A\u0430 Remote Tools \u0441\u043E\u0445\u0440\u0430\u043D\u0435\u043D\u0430.",
     remoteRpcAllowlist: "\u0414\u043E\u043F\u043E\u043B\u043D\u0438\u0442\u0435\u043B\u044C\u043D\u044B\u0435 RPC-\u044D\u043D\u0434\u043F\u043E\u0438\u043D\u0442\u044B \u043F\u043B\u0430\u0433\u0438\u043D\u043E\u0432",
     remoteRpcPlugins: "\u0414\u043E\u0441\u0442\u0443\u043F \u0441\u0442\u043E\u0440\u043E\u043D\u043D\u0438\u0445 \u043F\u043B\u0430\u0433\u0438\u043D\u043E\u0432",
-    remoteRpcPluginHint: "\u041F\u043E \u0443\u043C\u043E\u043B\u0447\u0430\u043D\u0438\u044E \u0440\u0430\u0437\u0440\u0435\u0448\u0435\u043D\u044B \u0442\u043E\u043B\u044C\u043A\u043E \u0432\u0441\u0442\u0440\u043E\u0435\u043D\u043D\u044B\u0435 \u043E\u043F\u0435\u0440\u0430\u0446\u0438\u0438 DS Bot. \u041F\u043E\u0441\u043B\u0435 \u043E\u0431\u043D\u043E\u0432\u043B\u0435\u043D\u0438\u044F \u043F\u0440\u043E\u0432\u0435\u0440\u044C\u0442\u0435 \u043D\u043E\u0432\u044B\u0435 \u0438\u043D\u0442\u0435\u0440\u0444\u0435\u0439\u0441\u044B RPC \u0438 HTTP.",
+    remoteRpcPluginHint: "\u041F\u043E \u0443\u043C\u043E\u043B\u0447\u0430\u043D\u0438\u044E \u0440\u0430\u0437\u0440\u0435\u0448\u0435\u043D\u044B \u0442\u043E\u043B\u044C\u043A\u043E \u0432\u0441\u0442\u0440\u043E\u0435\u043D\u043D\u044B\u0435 \u043E\u043F\u0435\u0440\u0430\u0446\u0438\u0438 DS Bot. \u041F\u043E\u0441\u043B\u0435 \u043E\u0431\u043D\u043E\u0432\u043B\u0435\u043D\u0438\u044F \u043F\u0440\u043E\u0432\u0435\u0440\u044C\u0442\u0435 \u043D\u043E\u0432\u044B\u0435 \u0438\u043D\u0442\u0435\u0440\u0444\u0435\u0439\u0441\u044B RPC, HTTP \u0438 \u043F\u043E\u0442\u043E\u043A\u043E\u0432.",
     remoteRpcEmpty: "\u0414\u043E\u0441\u0442\u0443\u043F\u043D\u044B\u0435 \u0438\u043D\u0442\u0435\u0440\u0444\u0435\u0439\u0441\u044B \u043D\u0435 \u043D\u0430\u0439\u0434\u0435\u043D\u044B. \u0412\u043A\u043B\u044E\u0447\u0438\u0442\u0435 \u043F\u043B\u0430\u0433\u0438\u043D \u043B\u043E\u043A\u0430\u043B\u044C\u043D\u043E \u0438 \u043E\u0431\u043D\u043E\u0432\u0438\u0442\u0435 \u0441\u043F\u0438\u0441\u043E\u043A \u043F\u043E\u0441\u043B\u0435 \u043F\u0435\u0440\u0435\u0437\u0430\u043F\u0443\u0441\u043A\u0430.",
     remoteRpcAdvanced: "\u0420\u0430\u0441\u0448\u0438\u0440\u0435\u043D\u043D\u044B\u0435 \u043D\u0430\u0441\u0442\u0440\u043E\u0439\u043A\u0438",
     remoteRpcManual: "\u0421\u043F\u0438\u0441\u043E\u043A \u0440\u0430\u0437\u0440\u0435\u0448\u0451\u043D\u043D\u044B\u0445 RPC \u0432\u0440\u0443\u0447\u043D\u0443\u044E",
@@ -2926,12 +2917,6 @@ DSH Go \u626B\u7801\u6682\u4E0D\u652F\u6301\u591A\u53F0\u8BBE\u5907\u63A7\u5236\
     sidebarEntryStandard: "\u0421\u0442\u0430\u043D\u0434\u0430\u0440\u0442\u043D\u044B\u0439",
     sidebarEntryCompact: "\u041A\u043E\u043C\u043F\u0430\u043A\u0442\u043D\u044B\u0439",
     sidebarEntrySaved: "\u0412\u0438\u0434 \u043A\u043D\u043E\u043F\u043A\u0438 \u043D\u0430 \u0431\u043E\u043A\u043E\u0432\u043E\u0439 \u043F\u0430\u043D\u0435\u043B\u0438 \u0441\u043E\u0445\u0440\u0430\u043D\u0451\u043D.",
-    composerKeys: "\u041A\u043B\u0430\u0432\u0438\u0448\u0438 \u043F\u043E\u043B\u044F \u0432\u0432\u043E\u0434\u0430 \u0432 \u0432\u0435\u0431-\u0432\u0435\u0440\u0441\u0438\u0438",
-    composerKeysHint: "\u0412\u044B\u0431\u0435\u0440\u0438\u0442\u0435, \u043A\u0430\u043A Enter \u043E\u0442\u043F\u0440\u0430\u0432\u043B\u044F\u0435\u0442 \u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u0435 \u0438\u043B\u0438 \u043F\u0435\u0440\u0435\u043D\u043E\u0441\u0438\u0442 \u0441\u0442\u0440\u043E\u043A\u0443 \u0432 \u0432\u0435\u0431-\u043F\u043E\u043B\u0435 \u043D\u0430 \u044D\u0442\u043E\u043C \u0443\u0441\u0442\u0440\u043E\u0439\u0441\u0442\u0432\u0435.",
-    composerKeysEnterSend: "Enter \u043E\u0442\u043F\u0440\u0430\u0432\u043B\u044F\u0435\u0442, Shift+Enter \u2014 \u043F\u0435\u0440\u0435\u043D\u043E\u0441",
-    composerKeysEnterNewline: "Enter \u2014 \u043F\u0435\u0440\u0435\u043D\u043E\u0441, Ctrl/Cmd+Enter \u2014 \u043E\u0442\u043F\u0440\u0430\u0432\u043A\u0430",
-    composerKeysCtrlEnterNewline: "Ctrl/Cmd+Enter \u2014 \u043F\u0435\u0440\u0435\u043D\u043E\u0441",
-    composerKeysSaved: "\u041D\u0430\u0441\u0442\u0440\u043E\u0439\u043A\u0430 \u043A\u043B\u0430\u0432\u0438\u0448 \u043F\u043E\u043B\u044F \u0432\u0432\u043E\u0434\u0430 \u0441\u043E\u0445\u0440\u0430\u043D\u0435\u043D\u0430.",
     taskNotifications: "\u0423\u0432\u0435\u0434\u043E\u043C\u043B\u0435\u043D\u0438\u044F \u043D\u0430 \u043A\u043E\u043C\u043F\u044C\u044E\u0442\u0435\u0440\u0435",
     taskNotificationsHint: "\u041E \u0437\u0430\u043F\u0440\u043E\u0441\u0430\u0445 \u0438 \u0437\u0430\u0432\u0435\u0440\u0448\u0435\u043D\u0438\u0438 \u0437\u0430\u0434\u0430\u0447. \u0414\u043B\u044F \u0443\u0434\u0430\u043B\u0451\u043D\u043D\u044B\u0445 \u0437\u0430\u0434\u0430\u0447 \u043D\u0443\u0436\u043D\u0430 \u0441\u0432\u044F\u0437\u044C \u0441 \u0445\u043E\u0441\u0442\u043E\u043C.",
     taskNotificationsSaved: "\u041D\u0430\u0441\u0442\u0440\u043E\u0439\u043A\u0430 \u0443\u0432\u0435\u0434\u043E\u043C\u043B\u0435\u043D\u0438\u0439 \u043E \u0437\u0430\u0434\u0430\u0447\u0430\u0445 \u0441\u043E\u0445\u0440\u0430\u043D\u0435\u043D\u0430.",
@@ -3408,7 +3393,7 @@ DSH Go \u626B\u7801\u6682\u4E0D\u652F\u6301\u591A\u53F0\u8BBE\u5907\u63A7\u5236\
     remoteToolsSaved: "\u041D\u0430\u043B\u0430\u0448\u0442\u0443\u0432\u0430\u043D\u043D\u044F Remote Tools \u0437\u0431\u0435\u0440\u0435\u0436\u0435\u043D\u043E.",
     remoteRpcAllowlist: "\u0414\u043E\u0434\u0430\u0442\u043A\u043E\u0432\u0456 RPC-\u0435\u043D\u0434\u043F\u043E\u0456\u043D\u0442\u0438 \u043F\u043B\u0430\u0433\u0456\u043D\u0456\u0432",
     remoteRpcPlugins: "\u0414\u043E\u0441\u0442\u0443\u043F \u0441\u0442\u043E\u0440\u043E\u043D\u043D\u0456\u0445 \u043F\u043B\u0430\u0433\u0456\u043D\u0456\u0432",
-    remoteRpcPluginHint: "\u0417\u0430 \u0437\u0430\u043C\u043E\u0432\u0447\u0443\u0432\u0430\u043D\u043D\u044F\u043C \u0434\u043E\u0437\u0432\u043E\u043B\u0435\u043D\u043E \u043B\u0438\u0448\u0435 \u0432\u0431\u0443\u0434\u043E\u0432\u0430\u043D\u0456 \u043E\u043F\u0435\u0440\u0430\u0446\u0456\u0457 DS Bot. \u041F\u0456\u0441\u043B\u044F \u043E\u043D\u043E\u0432\u043B\u0435\u043D\u043D\u044F \u043F\u0435\u0440\u0435\u0432\u0456\u0440\u0442\u0435 \u043D\u043E\u0432\u0456 \u0456\u043D\u0442\u0435\u0440\u0444\u0435\u0439\u0441\u0438 RPC \u0442\u0430 HTTP.",
+    remoteRpcPluginHint: "\u0417\u0430 \u0437\u0430\u043C\u043E\u0432\u0447\u0443\u0432\u0430\u043D\u043D\u044F\u043C \u0434\u043E\u0437\u0432\u043E\u043B\u0435\u043D\u043E \u043B\u0438\u0448\u0435 \u0432\u0431\u0443\u0434\u043E\u0432\u0430\u043D\u0456 \u043E\u043F\u0435\u0440\u0430\u0446\u0456\u0457 DS Bot. \u041F\u0456\u0441\u043B\u044F \u043E\u043D\u043E\u0432\u043B\u0435\u043D\u043D\u044F \u043F\u0435\u0440\u0435\u0432\u0456\u0440\u0442\u0435 \u043D\u043E\u0432\u0456 \u0456\u043D\u0442\u0435\u0440\u0444\u0435\u0439\u0441\u0438 RPC, HTTP \u0442\u0430 \u043F\u043E\u0442\u043E\u043A\u0456\u0432.",
     remoteRpcEmpty: "\u0414\u043E\u0441\u0442\u0443\u043F\u043D\u0438\u0445 \u0456\u043D\u0442\u0435\u0440\u0444\u0435\u0439\u0441\u0456\u0432 \u043D\u0435 \u0437\u043D\u0430\u0439\u0434\u0435\u043D\u043E. \u0423\u0432\u0456\u043C\u043A\u043D\u0456\u0442\u044C \u043F\u043B\u0430\u0433\u0456\u043D \u043B\u043E\u043A\u0430\u043B\u044C\u043D\u043E \u0439 \u043E\u043D\u043E\u0432\u0456\u0442\u044C \u0441\u043F\u0438\u0441\u043E\u043A \u043F\u0456\u0441\u043B\u044F \u043F\u0435\u0440\u0435\u0437\u0430\u043F\u0443\u0441\u043A\u0443.",
     remoteRpcAdvanced: "\u0420\u043E\u0437\u0448\u0438\u0440\u0435\u043D\u0456 \u043D\u0430\u043B\u0430\u0448\u0442\u0443\u0432\u0430\u043D\u043D\u044F",
     remoteRpcManual: "\u0421\u043F\u0438\u0441\u043E\u043A \u0434\u043E\u0437\u0432\u043E\u043B\u0435\u043D\u0438\u0445 RPC \u0432\u0440\u0443\u0447\u043D\u0443",
@@ -3452,12 +3437,6 @@ DSH Go \u626B\u7801\u6682\u4E0D\u652F\u6301\u591A\u53F0\u8BBE\u5907\u63A7\u5236\
     sidebarEntryStandard: "\u0421\u0442\u0430\u043D\u0434\u0430\u0440\u0442\u043D\u0438\u0439",
     sidebarEntryCompact: "\u041A\u043E\u043C\u043F\u0430\u043A\u0442\u043D\u0438\u0439",
     sidebarEntrySaved: "\u0421\u0442\u0438\u043B\u044C \u043A\u043D\u043E\u043F\u043A\u0438 \u043D\u0430 \u0431\u0456\u0447\u043D\u0456\u0439 \u043F\u0430\u043D\u0435\u043B\u0456 \u0437\u0431\u0435\u0440\u0435\u0436\u0435\u043D\u043E.",
-    composerKeys: "\u041A\u043B\u0430\u0432\u0456\u0448\u0456 \u043F\u043E\u043B\u044F \u0432\u0432\u0435\u0434\u0435\u043D\u043D\u044F \u0443 \u0432\u0435\u0431-\u0432\u0435\u0440\u0441\u0456\u0457",
-    composerKeysHint: "\u0412\u0438\u0431\u0435\u0440\u0456\u0442\u044C, \u044F\u043A Enter \u043D\u0430\u0434\u0441\u0438\u043B\u0430\u0454 \u043F\u043E\u0432\u0456\u0434\u043E\u043C\u043B\u0435\u043D\u043D\u044F \u0430\u0431\u043E \u043F\u0435\u0440\u0435\u043D\u043E\u0441\u0438\u0442\u044C \u0440\u044F\u0434\u043E\u043A \u0443 \u0432\u0435\u0431-\u043F\u043E\u043B\u0456 \u043D\u0430 \u0446\u044C\u043E\u043C\u0443 \u043F\u0440\u0438\u0441\u0442\u0440\u043E\u0457.",
-    composerKeysEnterSend: "Enter \u043D\u0430\u0434\u0441\u0438\u043B\u0430\u0454, Shift+Enter \u2014 \u043F\u0435\u0440\u0435\u043D\u0435\u0441\u0435\u043D\u043D\u044F",
-    composerKeysEnterNewline: "Enter \u2014 \u043F\u0435\u0440\u0435\u043D\u0435\u0441\u0435\u043D\u043D\u044F, Ctrl/Cmd+Enter \u2014 \u043D\u0430\u0434\u0441\u0438\u043B\u0430\u043D\u043D\u044F",
-    composerKeysCtrlEnterNewline: "Ctrl/Cmd+Enter \u2014 \u043F\u0435\u0440\u0435\u043D\u0435\u0441\u0435\u043D\u043D\u044F",
-    composerKeysSaved: "\u041D\u0430\u043B\u0430\u0448\u0442\u0443\u0432\u0430\u043D\u043D\u044F \u043A\u043B\u0430\u0432\u0456\u0448 \u043F\u043E\u043B\u044F \u0432\u0432\u0435\u0434\u0435\u043D\u043D\u044F \u0437\u0431\u0435\u0440\u0435\u0436\u0435\u043D\u043E.",
     taskNotifications: "\u0421\u043F\u043E\u0432\u0456\u0449\u0435\u043D\u043D\u044F \u043D\u0430 \u043A\u043E\u043C\u043F\u2019\u044E\u0442\u0435\u0440\u0456",
     taskNotificationsHint: "\u041F\u0440\u043E \u0437\u0430\u043F\u0438\u0442\u0438 \u0439 \u0437\u0430\u0432\u0435\u0440\u0448\u0435\u043D\u043D\u044F \u0437\u0430\u0432\u0434\u0430\u043D\u044C. \u0414\u043B\u044F \u0432\u0456\u0434\u0434\u0430\u043B\u0435\u043D\u0438\u0445 \u0437\u0430\u0432\u0434\u0430\u043D\u044C \u043F\u043E\u0442\u0440\u0456\u0431\u0435\u043D \u0437\u0432\u2019\u044F\u0437\u043E\u043A \u0456\u0437 \u0445\u043E\u0441\u0442\u043E\u043C.",
     taskNotificationsSaved: "\u041D\u0430\u043B\u0430\u0448\u0442\u0443\u0432\u0430\u043D\u043D\u044F \u0441\u043F\u043E\u0432\u0456\u0449\u0435\u043D\u044C \u043F\u0440\u043E \u0437\u0430\u0432\u0434\u0430\u043D\u043D\u044F \u0437\u0431\u0435\u0440\u0435\u0436\u0435\u043D\u043E.",
@@ -3887,115 +3866,6 @@ DSH Go \u626B\u7801\u6682\u4E0D\u652F\u6301\u591A\u53F0\u8BBE\u5907\u63A7\u5236\
     modelShareClearDraft: "\u041E\u0447\u0438\u0441\u0442\u0438\u0442\u0438 \u0444\u043E\u0440\u043C\u0443",
     modelShareBorrowStatusHostDisabled: "\u041F\u0440\u0438\u0441\u0442\u0440\u0456\u0439 \u043D\u0435 \u0434\u0456\u043B\u0438\u0442\u044C\u0441\u044F \u043C\u043E\u0434\u0435\u043B\u044F\u043C\u0438. \u041F\u043E\u043F\u0440\u043E\u0441\u0456\u0442\u044C \u0432\u043B\u0430\u0441\u043D\u0438\u043A\u0430 \u0432\u0432\u0456\u043C\u043A\u043D\u0443\u0442\u0438 \u0432\u0456\u0434\u0434\u0430\u043B\u0435\u043D\u0435 \u043A\u0435\u0440\u0443\u0432\u0430\u043D\u043D\u044F \u0439 \u0441\u043F\u0456\u043B\u044C\u043D\u0438\u0439 \u0434\u043E\u0441\u0442\u0443\u043F \u0434\u043E \u043C\u043E\u0434\u0435\u043B\u0435\u0439, \u0434\u043E\u0434\u0430\u0442\u0438 \u043C\u043E\u0434\u0435\u043B\u044C, \u0430 \u043F\u043E\u0442\u0456\u043C \u043E\u043D\u043E\u0432\u0456\u0442\u044C \u0441\u043F\u0438\u0441\u043E\u043A."
   };
-
-  // packages/plugin/src/client/composer-keys.ts
-  init_page_globals();
-  var DEFAULT_COMPOSER_KEY_MODE = "enter-send", COMPOSER_KEY_STORAGE_KEY = "ds-harness-remote.composer-keys";
-  function parseComposerKeyMode(value) {
-    return value === "enter-send" || value === "enter-newline" || value === "ctrl-enter-newline" ? value : DEFAULT_COMPOSER_KEY_MODE;
-  }
-  function readStoredComposerKeyMode() {
-    try {
-      return parseComposerKeyMode(page.localStorage.getItem(COMPOSER_KEY_STORAGE_KEY));
-    } catch {
-      return DEFAULT_COMPOSER_KEY_MODE;
-    }
-  }
-  function writeStoredComposerKeyMode(mode) {
-    try {
-      page.localStorage.setItem(COMPOSER_KEY_STORAGE_KEY, mode);
-    } catch {
-    }
-  }
-  function composerKeyAction(mode, event) {
-    return mode === "enter-send" || event.key !== "Enter" || event.altKey ? "default" : mode === "enter-newline" ? event.shiftKey ? "default" : event.ctrlKey || event.metaKey ? "send" : "newline" : event.ctrlKey || event.metaKey ? event.shiftKey ? "default" : "newline" : "default";
-  }
-  function isComposerEditable(target) {
-    return !(target instanceof Element) || target.closest("[data-composer-card]") === null || target.closest('[aria-expanded="true"][role="combobox"], [aria-activedescendant]') !== null || target.tagName === "INPUT" ? !1 : target.tagName === "TEXTAREA" ? !target.readOnly : target.isContentEditable === !0;
-  }
-  function dispatchComposerEnter(target) {
-    let event = new KeyboardEvent("keydown", {
-      key: "Enter",
-      code: "Enter",
-      bubbles: !0,
-      cancelable: !0,
-      shiftKey: !1
-    });
-    for (let [name, value] of [["keyCode", 13], ["which", 13], ["charCode", 13]])
-      try {
-        Object.defineProperty(event, name, { get: () => value });
-      } catch {
-      }
-    target.dispatchEvent(event);
-  }
-  function dispatchComposerInput(target, data) {
-    let view = (target.ownerDocument ?? pageDocument).defaultView, InputEventCtor = view?.InputEvent ?? (typeof InputEvent == "function" ? InputEvent : void 0), EventCtor = view?.Event ?? Event, event = typeof InputEventCtor == "function" ? new InputEventCtor("input", { bubbles: !0, inputType: "insertLineBreak", data }) : new EventCtor("input", { bubbles: !0 });
-    target.dispatchEvent(event);
-  }
-  function insertComposerNewline(target) {
-    let element = target;
-    if (element.tagName === "TEXTAREA") {
-      let value = element.value ?? "", start = typeof element.selectionStart == "number" ? element.selectionStart : value.length, end = typeof element.selectionEnd == "number" ? element.selectionEnd : start, next = `${value.slice(0, start)}
-${value.slice(end)}`, prototype = Object.getPrototypeOf(element), setter = prototype === null ? void 0 : Object.getOwnPropertyDescriptor(prototype, "value")?.set;
-      setter !== void 0 ? setter.call(element, next) : element.value = next;
-      let cursor = start + 1;
-      try {
-        element.setSelectionRange?.(cursor, cursor);
-      } catch {
-      }
-      dispatchComposerInput(target, `
-`);
-      return;
-    }
-    let doc = target.ownerDocument ?? pageDocument, inserted = !1;
-    try {
-      inserted = typeof doc.execCommand == "function" && doc.execCommand("insertLineBreak");
-    } catch {
-      inserted = !1;
-    }
-    if (!inserted)
-      try {
-        inserted = typeof doc.execCommand == "function" && doc.execCommand("insertText", !1, `
-`);
-      } catch {
-        inserted = !1;
-      }
-    if (!inserted) {
-      let selection = doc.getSelection?.();
-      if (selection != null && selection.rangeCount > 0) {
-        let range = selection.getRangeAt(0);
-        range.deleteContents();
-        let node = doc.createTextNode(`
-`);
-        range.insertNode(node), range.setStartAfter(node), range.collapse(!0), selection.removeAllRanges(), selection.addRange(range), dispatchComposerInput(target, `
-`);
-      }
-    }
-  }
-  function installComposerKeyHandler(preference) {
-    if (typeof pageDocument > "u" || typeof page > "u" || typeof Element > "u" || typeof KeyboardEvent > "u") return () => {
-    };
-    let synthetic = !1, onKeyDown = (event) => {
-      if (synthetic) return;
-      let mode = preference.read();
-      if (mode === "enter-send" || event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey || !isComposerEditable(event.target)) return;
-      let action = composerKeyAction(mode, event);
-      if (action === "default") return;
-      event.preventDefault(), event.stopImmediatePropagation();
-      let target = event.target;
-      if (action === "newline") {
-        insertComposerNewline(target);
-        return;
-      }
-      synthetic = !0;
-      try {
-        dispatchComposerEnter(target);
-      } finally {
-        synthetic = !1;
-      }
-    };
-    return pageDocument.addEventListener("keydown", onKeyDown, !0), () => pageDocument.removeEventListener("keydown", onKeyDown, !0);
-  }
 
   // packages/plugin/src/client/header.ts
   init_page_globals();
@@ -5281,8 +5151,8 @@ ${value.slice(end)}`, prototype = Object.getPrototypeOf(element), setter = proto
   }
   function createModelSharingSection(React, portal) {
     return function(props) {
-      let { control, t, available = !0 } = props, [view, setView] = React.useState(void 0), [draftRows, setDraftRows] = React.useState([]), nextDraftId = React.useRef(0), [borrowingOpen, setBorrowingOpen] = React.useState(!1), [detailHostId, setDetailHostId] = React.useState(void 0), [connections, setConnections] = React.useState({}), detailPanel = React.useRef(null), detailTrigger = React.useRef(null), [networkError, setNetworkError] = React.useState(void 0), [busy, setBusy] = React.useState(!1), [error, setError] = React.useState(void 0), [concurrencyDraft, setConcurrencyDraft] = React.useState(void 0), [nameDrafts, setNameDrafts] = React.useState({}), viewRef = React.useRef(void 0), queueRef = React.useRef(Promise.resolve()), applyView = (next) => {
-        viewRef.current = next, setView(next), next.peers.length === 0 && setBorrowingOpen(!1), setConcurrencyDraft(void 0), setNameDrafts({});
+      let { control, t, available = !0 } = props, [view, setView] = React.useState(void 0), [draftRows, setDraftRows] = React.useState([]), nextDraftId = React.useRef(0), [sharingOpen, setSharingOpen] = React.useState(!1), [detailHostId, setDetailHostId] = React.useState(void 0), [connections, setConnections] = React.useState({}), detailPanel = React.useRef(null), detailTrigger = React.useRef(null), [networkError, setNetworkError] = React.useState(void 0), [busy, setBusy] = React.useState(!1), [error, setError] = React.useState(void 0), [concurrencyDraft, setConcurrencyDraft] = React.useState(void 0), [nameDrafts, setNameDrafts] = React.useState({}), viewRef = React.useRef(void 0), queueRef = React.useRef(Promise.resolve()), applyView = (next) => {
+        viewRef.current = next, setView(next), setConcurrencyDraft(void 0), setNameDrafts({});
       }, load = React.useCallback(async () => {
         setError(void 0);
         try {
@@ -5304,7 +5174,7 @@ ${value.slice(end)}`, prototype = Object.getPrototypeOf(element), setter = proto
           pageDocument.removeEventListener("keydown", onKey), trigger?.focus();
         };
       }, [detailHostId]), React.useEffect(() => {
-        if (!borrowingOpen || !available) return;
+        if (!sharingOpen || !available || !view?.peers.length) return;
         let stopped = !1, timer, poll = async () => {
           if (!pageDocument.hidden)
             try {
@@ -5320,7 +5190,7 @@ ${value.slice(end)}`, prototype = Object.getPrototypeOf(element), setter = proto
         return poll(), () => {
           stopped = !0, clearTimeout(timer);
         };
-      }, [available, borrowingOpen, control, detailHostId, t, view?.store]);
+      }, [available, sharingOpen, control, detailHostId, t, view?.store, view?.peers.length]);
       let enqueue = React.useCallback((mutate, onSaved) => {
         let current = viewRef.current;
         if (current === void 0 || !current.writable || !available) return;
@@ -5540,7 +5410,7 @@ ${value.slice(end)}`, prototype = Object.getPrototypeOf(element), setter = proto
         control("modelshare.resync").then((next) => applyView(next)).catch((reason) => setError(messageOf(reason, t)));
       }, borrowingHeading = React.createElement(
         "div",
-        { className: "dshRemoteAcpSummaryText" },
+        { className: "dshRemoteAcpSummaryText dshRemoteBorrowHeading" },
         React.createElement("strong", null, t("modelShareBorrowing")),
         React.createElement("p", null, t("modelShareBorrowingHint"))
       ), borrowingRows = view.peers.length === 0 ? null : React.createElement(
@@ -5647,7 +5517,10 @@ ${value.slice(end)}`, prototype = Object.getPrototypeOf(element), setter = proto
         connectionDialog,
         React.createElement(
           "details",
-          { className: "dshRemoteAuthorizationSetting dshRemoteAcpSetting dshRemoteModelShareSetting" },
+          {
+            className: "dshRemoteAuthorizationSetting dshRemoteAcpSetting dshRemoteModelShareSetting",
+            onToggle: (event) => setSharingOpen(event.currentTarget.open)
+          },
           React.createElement(
             "summary",
             { className: "dshRemoteModelShareHeading" },
@@ -5664,20 +5537,8 @@ ${value.slice(end)}`, prototype = Object.getPrototypeOf(element), setter = proto
               Chevron(React)
             )
           ),
-          lendingRows
-        ),
-        borrowingRows === null ? React.createElement("div", { className: "dshRemoteAuthorizationSetting" }, borrowingHeading) : React.createElement(
-          "details",
-          {
-            className: "dshRemoteAuthorizationSetting dshRemoteAcpSetting dshRemoteModelShareSetting",
-            onToggle: (event) => setBorrowingOpen(event.currentTarget.open)
-          },
-          React.createElement(
-            "summary",
-            null,
-            borrowingHeading,
-            React.createElement("span", { className: "dshRemoteAcpSummaryMeta" }, Chevron(React))
-          ),
+          lendingRows,
+          borrowingHeading,
           borrowingRows
         ),
         error !== void 0 ? React.createElement("p", { className: "dshRemoteError", role: "alert" }, error) : null
@@ -5738,6 +5599,7 @@ ${value.slice(end)}`, prototype = Object.getPrototypeOf(element), setter = proto
     "dsbot",
     "dsh-remote",
     "dynamiccordis",
+    "exechostoption",
     "filepicker",
     "filereferences",
     "files",
@@ -5797,7 +5659,8 @@ ${value.slice(end)}`, prototype = Object.getPrototypeOf(element), setter = proto
     "web",
     "webserver",
     "workspace",
-    "workspacefiles"
+    "workspacefiles",
+    "worktreeui"
   ]);
 
   // packages/plugin/src/plugin-http-policy.ts
@@ -5826,10 +5689,6 @@ ${value.slice(end)}`, prototype = Object.getPrototypeOf(element), setter = proto
   }, sidebarEntryChoices = [
     { value: "standard", label: "sidebarEntryStandard" },
     { value: "compact", label: "sidebarEntryCompact" }
-  ], composerKeyChoices = [
-    { value: "enter-send", label: "composerKeysEnterSend" },
-    { value: "enter-newline", label: "composerKeysEnterNewline" },
-    { value: "ctrl-enter-newline", label: "composerKeysCtrlEnterNewline" }
   ], BUILTIN_AGENT_BACKENDS = {
     codex: { name: "CodeX", implementation: "Codex CLI (codex app-server)" },
     cursor: { name: "Cursor", implementation: "Cursor CLI (agent acp)" },
@@ -5850,15 +5709,7 @@ ${value.slice(end)}`, prototype = Object.getPrototypeOf(element), setter = proto
         subscribeStatus,
         getStatusSnapshot,
         getStatusSnapshot
-      ), [open, setOpen] = React.useState(props.view === "page"), [serverUrl, setServerUrl] = React.useState(""), [savingServer, setSavingServer] = React.useState(!1), [editingServer, setEditingServer] = React.useState(!1), serverDraftEdited = React.useRef(!1), [remoteToolsBusy, setRemoteToolsBusy] = React.useState(!1), [remoteToolsEnabled, setRemoteToolsEnabled] = React.useState(() => props.remoteTools?.read?.() ?? !0), [remoteRpcAllowlist, setRemoteRpcAllowlist] = React.useState([]), [remoteRpcAllowlistDraft, setRemoteRpcAllowlistDraft] = React.useState(""), [remoteRpcAllowlistBusy, setRemoteRpcAllowlistBusy] = React.useState(!1), [rpcError, setRpcError] = React.useState(void 0), remoteRpcAllowlistDraftEdited = React.useRef(!1), [associations, setAssociations] = React.useState({}), [loaded, setLoaded] = React.useState(!1), [writable, setWritable] = React.useState(!1), [busy, setBusy] = React.useState(!1), [terminalEnabled, setTerminalEnabled] = React.useState(!1), [debugBusy, setDebugBusy] = React.useState(!1), [debugLogging, setDebugLogging] = React.useState(!1), [logsOpen, setLogsOpen] = React.useState(!1), [logsFilter, setLogsFilter] = React.useState("all"), [logsLoading, setLogsLoading] = React.useState(!1), [logsClearing, setLogsClearing] = React.useState(!1), [logsSnapshot, setLogsSnapshot] = React.useState(void 0), [logsError, setLogsError] = React.useState(void 0), [logsCopyState, setLogsCopyState] = React.useState("idle"), logsRequestRun = React.useRef(0), logsCopyTimer = React.useRef(void 0), logsViewportRef = React.useRef(null), [resetBusy, setResetBusy] = React.useState(!1), [retryStartupBusy, setRetryStartupBusy] = React.useState(!1), [terminalBusy, setTerminalBusy] = React.useState(!1), [hiveOpen, setHiveOpen] = React.useState(!1), [hiveBusy, setHiveBusy] = React.useState(!1), [sidebarEntry, setSidebarEntry] = React.useState(() => props.sidebarEntry?.read?.() ?? DEFAULT_SIDEBAR_ENTRY), [composerKeyMode, setComposerKeyMode] = React.useState(
-        () => parseComposerKeyMode(props.composerKeys?.read?.() ?? DEFAULT_COMPOSER_KEY_MODE)
-      );
-      React.useEffect(() => {
-        let preference = props.composerKeys;
-        if (preference !== void 0)
-          return preference.subscribe(() => setComposerKeyMode(parseComposerKeyMode(preference.read())));
-      }, [props.composerKeys]);
-      let [taskNotifications, setTaskNotifications] = React.useState(() => props.taskNotifications?.read?.() ?? !0), [taskNotificationsBusy, setTaskNotificationsBusy] = React.useState(!1), [sidebarEntryBusy, setSidebarEntryBusy] = React.useState(!1), [acpBackends, setAcpBackends] = React.useState([]), [acpAvailability, setAcpAvailability] = React.useState({}), [acpDiagnostics, setAcpDiagnostics] = React.useState({}), [acpChecks, setAcpChecks] = React.useState({}), acpCheckTimers = React.useRef(/* @__PURE__ */ new Map()), [acpInstalling, setAcpInstalling] = React.useState({}), [newAcpId, setNewAcpId] = React.useState(""), [newAcpCommand, setNewAcpCommand] = React.useState(""), [newAcpArgs, setNewAcpArgs] = React.useState("acp"), [addingAcp, setAddingAcp] = React.useState(!1), [addAcpFormOpen, setAddAcpFormOpen] = React.useState(!1), [reconnectBusy, setReconnectBusy] = React.useState(!1), [hostStatus, setHostStatus] = React.useState(void 0), [hostName, setHostName] = React.useState(""), [hostDeviceId, setHostDeviceId] = React.useState(""), [notice, setNotice] = React.useState(void 0), [failure, setError] = React.useState(void 0), error = failure instanceof ControlRouteUnavailableError ? t("remoteControlUnavailable") : failure, reportError = (reason) => {
+      ), [open, setOpen] = React.useState(props.view === "page"), [serverUrl, setServerUrl] = React.useState(""), [savingServer, setSavingServer] = React.useState(!1), [editingServer, setEditingServer] = React.useState(!1), serverDraftEdited = React.useRef(!1), [remoteToolsBusy, setRemoteToolsBusy] = React.useState(!1), [remoteToolsEnabled, setRemoteToolsEnabled] = React.useState(() => props.remoteTools?.read?.() ?? !0), [remoteRpcAllowlist, setRemoteRpcAllowlist] = React.useState([]), [remoteRpcAllowlistDraft, setRemoteRpcAllowlistDraft] = React.useState(""), [remoteRpcAllowlistBusy, setRemoteRpcAllowlistBusy] = React.useState(!1), [rpcError, setRpcError] = React.useState(void 0), remoteRpcAllowlistDraftEdited = React.useRef(!1), [associations, setAssociations] = React.useState({}), [loaded, setLoaded] = React.useState(!1), [writable, setWritable] = React.useState(!1), [busy, setBusy] = React.useState(!1), [terminalEnabled, setTerminalEnabled] = React.useState(!1), [debugBusy, setDebugBusy] = React.useState(!1), [debugLogging, setDebugLogging] = React.useState(!1), [logsOpen, setLogsOpen] = React.useState(!1), [logsFilter, setLogsFilter] = React.useState("all"), [logsLoading, setLogsLoading] = React.useState(!1), [logsClearing, setLogsClearing] = React.useState(!1), [logsSnapshot, setLogsSnapshot] = React.useState(void 0), [logsError, setLogsError] = React.useState(void 0), [logsCopyState, setLogsCopyState] = React.useState("idle"), logsRequestRun = React.useRef(0), logsCopyTimer = React.useRef(void 0), logsViewportRef = React.useRef(null), [resetBusy, setResetBusy] = React.useState(!1), [retryStartupBusy, setRetryStartupBusy] = React.useState(!1), [terminalBusy, setTerminalBusy] = React.useState(!1), [hiveOpen, setHiveOpen] = React.useState(!1), [hiveBusy, setHiveBusy] = React.useState(!1), [sidebarEntry, setSidebarEntry] = React.useState(() => props.sidebarEntry?.read?.() ?? DEFAULT_SIDEBAR_ENTRY), [taskNotifications, setTaskNotifications] = React.useState(() => props.taskNotifications?.read?.() ?? !0), [taskNotificationsBusy, setTaskNotificationsBusy] = React.useState(!1), [sidebarEntryBusy, setSidebarEntryBusy] = React.useState(!1), [acpBackends, setAcpBackends] = React.useState([]), [acpAvailability, setAcpAvailability] = React.useState({}), [acpDiagnostics, setAcpDiagnostics] = React.useState({}), [acpChecks, setAcpChecks] = React.useState({}), acpCheckTimers = React.useRef(/* @__PURE__ */ new Map()), [acpInstalling, setAcpInstalling] = React.useState({}), [newAcpId, setNewAcpId] = React.useState(""), [newAcpCommand, setNewAcpCommand] = React.useState(""), [newAcpArgs, setNewAcpArgs] = React.useState("acp"), [addingAcp, setAddingAcp] = React.useState(!1), [addAcpFormOpen, setAddAcpFormOpen] = React.useState(!1), [reconnectBusy, setReconnectBusy] = React.useState(!1), [hostStatus, setHostStatus] = React.useState(void 0), [hostName, setHostName] = React.useState(""), [hostDeviceId, setHostDeviceId] = React.useState(""), [notice, setNotice] = React.useState(void 0), [failure, setError] = React.useState(void 0), error = failure instanceof ControlRouteUnavailableError ? t("remoteControlUnavailable") : failure, reportError = (reason) => {
         setError(reason instanceof ControlRouteUnavailableError ? reason : messageOf(reason, t));
       }, [settingsView, setSettingsView] = React.useState(void 0), [signInOpen, setSignInOpen] = React.useState(!1), [loginEmail, setLoginEmail] = React.useState(""), [loginPassword, setLoginPassword] = React.useState(""), [loginMethod, setLoginMethod] = React.useState("password"), [oauthProviders, setOAuthProviders] = React.useState([]), [providersLoading, setProvidersLoading] = React.useState(!1), [providersFailed, setProvidersFailed] = React.useState(!1), [pairingServerUrl, setPairingServerUrl] = React.useState(void 0), [qrSession, setQrSession] = React.useState(void 0), [qrImage, setQrImage] = React.useState(void 0), [qrExpired, setQrExpired] = React.useState(!1), [qrFailed, setQrFailed] = React.useState(!1), [qrBusy, setQrBusy] = React.useState(!1), [qrCompleted, setQrCompleted] = React.useState(!1), [completionFailed, setCompletionFailed] = React.useState(!1), [providerReload, setProviderReload] = React.useState(0), [completionReload, setCompletionReload] = React.useState(0), qrFlowRun = React.useRef(0), providerRequestRun = React.useRef(0), loginMethodManuallySelected = React.useRef(!1), associationReadRun = React.useRef(0), association = associations.client ?? associations.host;
       React.useEffect(() => {
@@ -6085,9 +5936,6 @@ ${value.slice(end)}`, prototype = Object.getPrototypeOf(element), setter = proto
         } finally {
           setSidebarEntryBusy(!1);
         }
-      }, setComposerKey = (value) => {
-        let next = parseComposerKeyMode(value);
-        next !== composerKeyMode && (setComposerKeyMode(next), props.composerKeys?.publish(next), setError((current) => current instanceof ControlRouteUnavailableError ? current : void 0), setNotice({ key: "composerKeysSaved" }));
       }, setTaskNotificationAlerts = async (enabled) => {
         let previous = taskNotifications;
         setTaskNotifications(enabled), props.taskNotifications?.publish(enabled), setTaskNotificationsBusy(!0), setError(void 0), setNotice(void 0);
@@ -6258,7 +6106,7 @@ ${value.slice(end)}`, prototype = Object.getPrototypeOf(element), setter = proto
         if (!(busy || remoteRpcAllowlistBusy || action !== "refresh" && !writable)) {
           setRemoteRpcAllowlistBusy(!0), setRpcError(void 0), setNotice(void 0);
           try {
-            let view = action === "refresh" ? await props.control("settings.get") : action === "save" ? await props.control("settings.remoteRpcAllowlist.set", { remoteRpcAllowlist: draftEndpoints }) : await props.control("settings.remoteRpcPlugin.set", { ...action.plugin, enabled: action.enabled });
+            let view = action === "refresh" ? await props.control("settings.get") : action === "save" ? await props.control("settings.remoteRpcAllowlist.set", { remoteRpcAllowlist: draftEndpoints }) : await props.control("settings.remoteRpcPlugin.set", { ...action.plugin, enabled: action.enabled, stream: action.stream });
             (action !== "refresh" || !remoteRpcAllowlistDirty) && (remoteRpcAllowlistDraftEdited.current = !1), applyView(view), action === "save" && setNotice({ key: "remoteRpcAllowlistSaved" });
           } catch (reason) {
             let code = reason instanceof Error2 && "code" in reason ? reason.code : void 0;
@@ -6299,21 +6147,24 @@ ${value.slice(end)}`, prototype = Object.getPrototypeOf(element), setter = proto
       ), grants = settingsView?.config.remoteRpcPluginGrants ?? [], plugins = [...settingsView?.remoteRpcPlugins ?? []];
       for (let grant of grants)
         plugins.some((item) => item.packageName === grant.packageName) || plugins.push({ packageName: grant.packageName, endpoints: [] });
-      let rpcCount = remoteRpcAllowlist.length + grants.reduce((count, grant) => count + grant.endpoints.length, 0), enabledPlugins = 0, rpcPluginRows = plugins.map((plugin) => {
-        let { packageName, endpoints } = plugin, grant = grants.find((item) => item.packageName === packageName), allowed = endpoints.filter((endpoint) => endpoint === BOT_ENDPOINT && packageName === "ds-bot" && settingsView?.config.dsBotEnabled === !0 || grant?.endpoints.includes(endpoint) || remoteRpcAllowlist.includes(endpoint)), pending = endpoints.filter((endpoint) => !allowed.includes(endpoint)), inactive = grant?.endpoints.filter((endpoint) => !endpoints.includes(endpoint)) ?? [], enabled = grant !== void 0 || allowed.length > 0, visible = enabled ? allowed : endpoints, counts = /* @__PURE__ */ new Map();
+      let rpcCount = remoteRpcAllowlist.length + grants.reduce((count, grant) => count + grant.endpoints.length, 0), enabledPlugins = 0, rpcPluginRows = plugins.flatMap((item) => {
+        let saved = grants.find((grant) => grant.packageName === item.packageName)?.endpoints ?? [], streams = [...new Set([...item.endpoints, ...saved].filter((key) => key.startsWith("stream ")))], ordinary = (key) => !key.startsWith("stream "), scopes = streams;
+        return (item.endpoints.some(ordinary) || saved.some(ordinary)) && scopes.unshift(void 0), scopes.map((stream) => ({ item, stream }));
+      }).map(({ item, stream }) => {
+        let selected = (key) => stream === void 0 ? !key.startsWith("stream ") : key === stream, plugin = { packageName: item.packageName, endpoints: item.endpoints.filter(selected) }, { packageName, endpoints } = plugin, saved = grants.find((item2) => item2.packageName === packageName)?.endpoints.filter(selected), grant = saved?.length ? { endpoints: saved } : void 0, label = stream ? packageName + " \xB7 " + stream : packageName, allowed = endpoints.filter((endpoint) => endpoint === BOT_ENDPOINT && packageName === "ds-bot" && settingsView?.config.dsBotEnabled === !0 || grant?.endpoints.includes(endpoint) || remoteRpcAllowlist.includes(endpoint)), pending = endpoints.filter((endpoint) => !allowed.includes(endpoint)), inactive = grant?.endpoints.filter((endpoint) => !endpoints.includes(endpoint)) ?? [], enabled = grant !== void 0 || allowed.length > 0, visible = enabled ? allowed : endpoints, counts = /* @__PURE__ */ new Map();
         for (let key of visible) {
-          let kind = key.startsWith("fetch ") ? "Fetch" : key.startsWith("web ") ? "WebServer" : "RPC";
+          let kind = stream ? "Stream" : key.startsWith("fetch ") ? "Fetch" : key.startsWith("web ") ? "WebServer" : "RPC";
           counts.set(kind, (counts.get(kind) ?? 0) + 1);
         }
         enabled && enabledPlugins++;
         let disabled = rpcDisabled || remoteRpcAllowlistDirty;
         return React.createElement(
           "div",
-          { className: "dshRemoteRpcRow", key: packageName },
+          { className: "dshRemoteRpcRow", key: label },
           React.createElement(
             "div",
             { className: "dshRemoteRpcMethods" },
-            React.createElement("strong", null, packageName),
+            React.createElement("strong", null, label),
             visible.length > 0 ? React.createElement(
               "details",
               { className: "dshRemoteRpcAdvanced" },
@@ -6321,7 +6172,7 @@ ${value.slice(end)}`, prototype = Object.getPrototypeOf(element), setter = proto
                 "summary",
                 null,
                 settingsChevron,
-                [...counts].map(([label, count]) => `${label} ${count}`).join(" \xB7 ")
+                [...counts].map(([label2, count]) => `${label2} ${count}`).join(" \xB7 ")
               ),
               ...visible.map((key) => React.createElement("div", { key }, React.createElement("code", null, key)))
             ) : null,
@@ -6341,7 +6192,7 @@ ${value.slice(end)}`, prototype = Object.getPrototypeOf(element), setter = proto
                 type: "button",
                 className: "dshRemoteAcpActionBtn isConfigure",
                 disabled,
-                onClick: () => void updateRemoteRpc({ plugin, enabled: !0 })
+                onClick: () => void updateRemoteRpc({ plugin, stream, enabled: !0 })
               }, t("remoteRpcGrantAll"))
             ) : null
           ),
@@ -6349,10 +6200,10 @@ ${value.slice(end)}`, prototype = Object.getPrototypeOf(element), setter = proto
             type: "checkbox",
             role: "switch",
             className: "dshRemoteSwitch",
-            "aria-label": packageName,
+            "aria-label": label,
             checked: enabled,
             disabled,
-            onChange: (event) => void updateRemoteRpc({ plugin, enabled: event.target.checked })
+            onChange: (event) => void updateRemoteRpc({ plugin, stream, enabled: event.target.checked })
           })
         );
       }), manualRpcSetting = React.createElement(
@@ -6408,7 +6259,7 @@ ${value.slice(end)}`, prototype = Object.getPrototypeOf(element), setter = proto
         settingsSummary(
           t("remoteRpcPlugins"),
           t("remoteRpcPluginHint"),
-          plugins.length ? `${enabledPlugins}/${plugins.length}` : void 0
+          rpcPluginRows.length ? `${enabledPlugins}/${rpcPluginRows.length}` : void 0
         ),
         React.createElement(
           "div",
@@ -6427,7 +6278,7 @@ ${value.slice(end)}`, prototype = Object.getPrototypeOf(element), setter = proto
           rpcPluginRows.length > 0 ? React.createElement("div", { className: "dshRemoteAgentList" }, rpcPluginRows) : React.createElement("p", null, t("remoteRpcEmpty")),
           rpcError ? React.createElement("div", { role: "alert", className: "dshRemoteError" }, rpcError) : null,
           remoteRpcAllowlistDirty ? React.createElement("span", { className: "dshRemoteNotice", role: "status" }, t("remoteRpcAllowlistUnsaved")) : null,
-          remoteRpcAllowlist.length || remoteRpcAllowlistDirty ? manualRpcSetting : null
+          manualRpcSetting
         )
       ), taskNotificationSetting = React.createElement(
         "div",
@@ -6750,24 +6601,6 @@ ${value.slice(end)}`, prototype = Object.getPrototypeOf(element), setter = proto
           className: sidebarEntry === choice.value ? "isSelected" : void 0,
           disabled: sidebarEntryBusy || !writable,
           onClick: () => void setSidebarEntryStyle(choice.value)
-        }, t(choice.label))))
-      ), composerKeySetting = props.composerKeys === void 0 ? null : React.createElement(
-        "div",
-        { className: "dshRemoteAuthorizationSetting" },
-        React.createElement(
-          "div",
-          null,
-          React.createElement("strong", null, t("composerKeys")),
-          React.createElement("p", null, t("composerKeysHint"))
-        ),
-        React.createElement("select", {
-          className: "dshRemoteComposerKeySelect",
-          value: composerKeyMode,
-          "aria-label": t("composerKeys"),
-          onChange: (event) => setComposerKey(event.target.value)
-        }, composerKeyChoices.map((choice) => React.createElement("option", {
-          key: choice.value,
-          value: choice.value
         }, t(choice.label))))
       ), saveHive = async (enabled) => {
         if (!(busy || hiveBusy || !writable)) {
@@ -7257,7 +7090,6 @@ ${value.slice(end)}`, prototype = Object.getPrototypeOf(element), setter = proto
             startupErrorBanner,
             developmentSetting,
             sidebarEntrySetting,
-            composerKeySetting,
             hiveSetting,
             acpSetting,
             remoteRpcAllowlistSetting,
@@ -7340,7 +7172,6 @@ ${value.slice(end)}`, prototype = Object.getPrototypeOf(element), setter = proto
             ),
             developmentSetting,
             sidebarEntrySetting,
-            composerKeySetting,
             hiveSetting,
             acpSetting,
             remoteRpcAllowlistSetting,
@@ -7375,13 +7206,7 @@ ${value.slice(end)}`, prototype = Object.getPrototypeOf(element), setter = proto
                 role: error !== void 0 ? "alert" : "status"
               }, error ?? t(notice.key, notice.params))
             ) : null
-          ) : React.createElement(
-            "div",
-            { className: "dshRemoteSettings" },
-            React.createElement("p", { className: "dshRemoteSettingsState" }, error ?? t("loadingSettings")),
-            composerKeySetting,
-            notice !== void 0 ? React.createElement("p", { className: "dshRemoteNotice", role: "status" }, t(notice.key, notice.params)) : null
-          )
+          ) : React.createElement("p", { className: "dshRemoteSettingsState" }, error ?? t("loadingSettings"))
         ) : null
       );
     }
@@ -7509,9 +7334,11 @@ ${value.slice(end)}`, prototype = Object.getPrototypeOf(element), setter = proto
       ".dshRemoteSidebarEntry:not(.isAccountRow){position:relative;z-index:0}",
       // Share the row with neighbouring actions. In Compact mode the portal
       // wrapper, rather than the entry itself, is the account row's flex item.
-      ".dshRemoteSidebarEntry.isWide.isActive:not(.isAccountRow){min-width:76px;max-width:100%}",
-      "span:has(>.dshRemoteSidebarEntry.isWide.isActive.isAccountRow){min-width:76px;max-width:calc(100% - 104px);flex:0 1 auto}",
-      ".dshRemoteSidebarEntry.isWide.isActive{width:240px}",
+      ".dshRemoteSidebarEntry.isWide.isActive:not(.isAccountRow){min-width:76px;flex:1 1 0}",
+      "span:has(>.dshRemoteSidebarEntry.isWide.isActive.isAccountRow){min-width:76px;flex:1 1 100%}",
+      // Reserve account controls only when the portal shares the row.
+      "span:not(:only-child):has(>.dshRemoteSidebarEntry.isWide.isActive.isAccountRow){max-width:calc(100% - 104px)}",
+      ".dshRemoteSidebarEntry.isWide.isActive.isAccountRow{width:100%}",
       ".dshRemoteComputerIcon{box-sizing:border-box;width:18px;height:18px;flex:0 0 18px;color:var(--dsw-alias-label-primary)}.dshRemoteSidebarEntry.isWide .dshRemoteComputerIcon{width:16px;height:16px;flex-basis:16px}",
       // Stretch the portal and button to the host account row without setting its height.
       "span:has(>.dshRemoteAccountEntry){display:flex;align-self:stretch;flex:none}",
@@ -7519,7 +7346,6 @@ ${value.slice(end)}`, prototype = Object.getPrototypeOf(element), setter = proto
       // Segmented control for the entry style; scoped through the group because the
       // page body rule for bare buttons outranks a single class.
       ".dshRemoteEntryStyleChoices{box-sizing:border-box;height:30px;flex:0 0 auto;display:inline-flex;align-items:center;gap:2px;padding:2px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-3)}.dshRemoteEntryStyleChoices>button{box-sizing:border-box;height:24px;display:inline-flex;align-items:center;justify-content:center;border:0;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;font-weight:500;line-height:1;padding:0 10px;border-radius:6px;white-space:nowrap;cursor:pointer;transition:color .14s,background .14s}.dshRemoteEntryStyleChoices>button:hover:not(:disabled):not(.isSelected){color:var(--dsw-alias-label-primary)}.dshRemoteEntryStyleChoices>button.isSelected{background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);box-shadow:0 1px 2px rgba(0,0,0,.12)}.dshRemoteEntryStyleChoices>button:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}.dshRemoteEntryStyleChoices>button:disabled{opacity:.45;cursor:default}",
-      ".dshRemoteComposerKeySelect{box-sizing:border-box;max-width:100%;min-width:200px;height:30px;padding:0 8px;border:1px solid var(--dsw-alias-border-l2);border-radius:7px;background:var(--dsw-alias-bg-layer-3);color:var(--dsw-alias-label-primary);font:inherit;font-size:12.5px;line-height:1.4;cursor:pointer}.dshRemoteComposerKeySelect:hover:not(:disabled){border-color:var(--dsw-alias-label-dimmed)}.dshRemoteComposerKeySelect:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}",
       // Keep Exit in flow: an absolute action and reserved padding can overlap
       // the icon or adjacent plugins when the host shrinks this flex item.
       ".dshRemoteSidebarEntry.isWide.isActive{display:flex;align-items:center}.dshRemoteSidebarEntry.isWide.isActive .dshRemoteModeButton{flex:1 1 auto;width:auto;overflow:hidden;padding:0}.dshRemoteSidebarEntry.isWide.isActive .dshRemoteComputerIcon{margin-inline-start:calc(var(--dsh-sidebar-row-padding,12px) - var(--dsh-sidebar-paint-inset,3px))}.dshRemoteSidebarEntry.isAccountRow{margin:0}.dshRemoteExitLink{margin-inline-start:auto;flex:0 0 36px;min-width:36px;height:42px;border:0;border-radius:var(--dsw-radius-md,12px);background:transparent;color:var(--dsw-alias-label-secondary);padding:0;font:inherit;font-size:12px;line-height:22px;white-space:nowrap;cursor:pointer}.dshRemoteExitLink:hover:not(:disabled){color:var(--dsw-alias-label-primary);text-decoration:underline}.dshRemoteExitLink:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:-2px}.dshRemoteExitLink:disabled{opacity:.45;cursor:default}",
@@ -7711,6 +7537,7 @@ ${value.slice(end)}`, prototype = Object.getPrototypeOf(element), setter = proto
       --model-share-border: 1px;
       --model-share-action: 32px;
     }
+    .dshRemoteModelShareSetting .dshRemoteBorrowHeading { margin-top: 16px; }
     .dshRemoteModelShareSetting .dshRemoteAcpList {
       box-sizing: border-box;
       width: 100%;
@@ -11478,18 +11305,6 @@ ${value.slice(end)}`, prototype = Object.getPrototypeOf(element), setter = proto
               for (let listener of sidebarEntryListeners) listener();
             }
           }
-        }, composerKeyMode = readStoredComposerKeyMode(), composerKeyListeners = /* @__PURE__ */ new Set(), composerKeys = isDesktopShell ? void 0 : {
-          read: () => composerKeyMode,
-          subscribe: (listener) => (composerKeyListeners.add(listener), () => {
-            composerKeyListeners.delete(listener);
-          }),
-          publish: (mode) => {
-            let next = parseComposerKeyMode(mode);
-            if (next !== composerKeyMode) {
-              composerKeyMode = next, writeStoredComposerKeyMode(next);
-              for (let listener of [...composerKeyListeners]) listener();
-            }
-          }
         }, taskNotificationsEnabled = !0, taskNotificationListeners = /* @__PURE__ */ new Set(), taskNotifications = {
           read: () => taskNotificationsEnabled,
           subscribe: (listener) => (taskNotificationListeners.add(listener), () => {
@@ -11618,7 +11433,7 @@ ${value.slice(end)}`, prototype = Object.getPrototypeOf(element), setter = proto
               isHostcTunnel
             });
           }, "ds-harness-remote: host mention source");
-        }), ctx.effect(() => ctx.locale.register(localeNamespace, { zh, en, ru, uk }), "ds-harness-remote: dictionaries"), ctx.effect(() => installStyle(clientModuleId), "ds-harness-remote: client styles"), composerKeys !== void 0 && ctx.effect(() => installComposerKeyHandler(composerKeys), "ds-harness-remote: composer keys"), ctx.effect(() => installHeaderOverlayClearance(), "ds-harness-remote: titlebar overlay clearance"), ctx.effect(() => installTerminalAvailabilityNotice(statusFeed, t), "ds-harness-remote: terminal availability notice"), isHostcTunnel || ctx.effect(() => installTaskNotifications({
+        }), ctx.effect(() => ctx.locale.register(localeNamespace, { zh, en, ru, uk }), "ds-harness-remote: dictionaries"), ctx.effect(() => installStyle(clientModuleId), "ds-harness-remote: client styles"), ctx.effect(() => installHeaderOverlayClearance(), "ds-harness-remote: titlebar overlay clearance"), ctx.effect(() => installTerminalAvailabilityNotice(statusFeed, t), "ds-harness-remote: terminal availability notice"), isHostcTunnel || ctx.effect(() => installTaskNotifications({
           statusFeed,
           control,
           sessions: ctx.sessions,
@@ -11719,8 +11534,7 @@ ${value.slice(end)}`, prototype = Object.getPrototypeOf(element), setter = proto
             preferredQrProvider: ctx.locale.getLocale().active === "zh" ? "zhihu" : "github",
             sidebarEntry,
             remoteTools,
-            taskNotifications,
-            composerKeys
+            taskNotifications
           })
         }, RemotePluginOptions)), ctx.slots.inject("plugins.bundle.config", () => ctx.slots.register({
           name: "plugins.bundle.config",
@@ -11733,8 +11547,7 @@ ${value.slice(end)}`, prototype = Object.getPrototypeOf(element), setter = proto
             preferredQrProvider: ctx.locale.getLocale().active === "zh" ? "zhihu" : "github",
             sidebarEntry,
             remoteTools,
-            taskNotifications,
-            composerKeys
+            taskNotifications
           })
         }, RemotePluginOptions)), ctx.slots.inject("plugins.detail.actions", () => ctx.slots.register({
           name: "plugins.detail.actions",

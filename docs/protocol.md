@@ -365,10 +365,11 @@ Content-Type: application/json
 未撤销的异角色设备建立 membership；后注册的 Host 或 Client 必须得到相同结果。
 已撤销授权边在同账号设备重新注册时恢复，因为账号状态是权威来源。
 
-规范要求：
+以下要求适用于普通账号连接。跨账号 Agent 分享由 §9.1 单独规定。
 
 - Host 与 Client 的 `owner_account` 必须非空且完全一致。
 - 普通账号注册不接受匿名 Client。独立扫码设备配对使用另一组受密钥证明保护的接口及显式关系，见[配对协议](device-pairing-v1.md)，不绕过本节连接授权。
+- `GET /api/v1/device-directory` 返回完整的 `items`（含 Host 详情、公钥、在线状态与最后在线时间）和 `unavailableDeviceIds`（授权暂停，保留本地公钥但不可连接）。Client 继续核对本地公钥，仅在旧 Server 明确不支持该接口时回退至设备列表和逐台详情。目录请求失败时保留现有目录和信任记录。
 - `GET /api/v1/devices` 只返回当前 Client 通过同账号授权边可访问的 Host。
   自部署 Server 一次返回全部可见 Host 和 `nextCursor: null`。对支持分页的 Server，新客户端使用 `?limit=50` 启用分页（1–100），后续传回不透明的 `cursor`，
   直到 `nextCursor=null`。只传 cursor 时 limit 默认 50。分页按不可变 deviceId
@@ -383,6 +384,25 @@ Content-Type: application/json
 - Host 只接受 `authorization: "account"` 的连接事件，并使用自己的 device token
   调用 `GET /api/v1/devices/{clientDeviceId}`；Host 校验详情中的 membership、Client 角色，以及设备 ID 和公钥与事件的一致性，再按 §11 的本机信任规则绑定该连接。
 - 注销账号会清除 Client 设备 token；重新登录同账号可重新注册设备并恢复访问。
+
+### 9.1 跨账号 Agent 分享（可选）
+
+仅支持多账号且实现 `agent-share-v1` 的 Server 提供此功能。自部署单账号 Server 保持原有边界。授权只绑定分享账号的一台 Host 和另一个账号的一台 Client，不创建 membership，不开放普通设备详情、presence 或工作区。双方以各自的设备 bearer 调用以下接口，时间为 Unix 毫秒。
+
+| HTTP | 请求 | 成功响应 |
+| --- | --- | --- |
+| POST `/api/v1/agent-shares/invites` | `{hostDeviceId}` | `{code,expiresAt}`，不透明一次性码有效 10 分钟 |
+| POST `/api/v1/agent-shares/invites/accept` | `{code,clientDeviceId}` | Grant |
+| GET `/api/v1/agent-shares/received`、`/created` | 接收方、分享方分别查询 | `{items: Grant[]}`，仅有效授权 |
+| DELETE `/api/v1/agent-shares/{grantId}` | 仅分享者在 Server 管理页使用 Web token | `{ok:true}` |
+
+Grant 包含 `grantId, hostDeviceId, hostName, hostIdentityKey, clientDeviceId, clientName, createdAt, expiresAt`，默认有效 30 天。接受时 Server 原子校验并消耗邀请码，按分享账号所有 Host 合计有效授权，普通账号最多 5 个、有效会员最多 20 个。过期、撤销释放名额，降级保留已有授权。超限返回 `AGENT_SHARE_LIMIT`。两种 POST 均不可自动重试，邀请码不得写入 URL、日志或持久缓存。
+
+Client 只使用匹配本机 Client ID 的有效 Grant，通过 `GET /api/v1/routing/hosts/{hostDeviceId}?grantId={grantId}` 发现网关。双方在 hello 中声明 `agent-share-v1`。分享 Client 在 `hello.payload.share` 发送 `{grantId,hostDeviceId}`，网关使用已认证的 Client 身份校验并绑定该授权。Pro 仍校验 Host 会员资格，分享接收方无需会员。普通连接省略 share。分享会话禁止恢复票据，禁止换目标或去掉授权。Client 在 §11 的 `connect.request.payload` 增加非空 `grantId`。网关校验授权、设备、账号和能力，失败拒绝连接。禁止去掉 grantId 重试。网关在 `connect.incoming.payload` 中给出 `authorization: "agent-share"`、`grantId`、`scope: "dsh-agent-share/sshDevice"`、`leaseExpiresAt` 和原有连接、Client ID、公钥、传输字段。未知授权、错误范围、缺字段、恢复票据均拒绝。
+
+Host 仅在该 connectionId 内使用网关提供的 Client 公钥，Client 以 Grant 的 hostIdentityKey 验证 Host。两端按原 Noise IK 握手，不把对端加入普通 trusted peers。所有数据通道均只接受 `plugin.stream`，open 必须指定本机 Host、包 `dsh-agent-share` 和端点 `dsh-agent-share/sshDevice`，并满足本地插件授权。后续 data、ack、close 限本连接流，出站限对应响应和 `plugin.stream.frame`。禁止普通广播、能力探测及其他业务 RPC。
+
+网关持续重验，向 Host 发送 `agent-share.lease`，载荷为 `{connectionId,grantId,leaseExpiresAt}`。仅匹配的未到期连接可续租，网关约每 60 秒续租，单次最长 180 秒，且不超过授权到期时间。Host 同时检查网关帧时间、绝对到期时间和本地单调时钟。普通同账号连接的恢复租约及心跳不变。控制连接断开、租期届满或收到指向该连接的 `error`（`AGENT_SHARE_REVOKED`、`retryable:false`）立即关闭流和底层传输。禁止恢复票据、离线保活和重放，新连接必须重新授权，失效授权返回 `AGENT_SHARE_FORBIDDEN`。
 
 ## 10. Control Channel
 
@@ -570,7 +590,7 @@ Responder 在自己的数据通道打开后也会上报一条 `transport.selecte
 的上报按通知忽略，不得据此关闭连接或丢弃链路。Initiator（Client）的选择仍是绑定的权威
 来源，不在协商集合内时按协议拒绝。
 
-Host 必须要求 `authorization` 为 `account`，校验 identityKey 格式，并通过受 membership
+除 §9.1 的受限连接外，Host 必须要求 `authorization` 为 `account`，校验 identityKey 格式，并通过受 membership
 保护的设备详情接口确认 Client descriptor。同一设备与本机固定的公钥不符时默认拒绝。仅当 Host 管理员显式启用 `rotatePinnedPeerKey`、新公钥与受保护的设备详情一致、且 membership 与旧记录相同时，才可在新连接认证前更新本机记录。
 验证通过后写入/更新本机 pinned peer，并把该 key 与 `connectionId` 绑定，才可返回
 `connect.accepted`。安全握手期间不允许替换远端 key。Host 拒绝待处理请求时发送 `connect.rejected`，携带原 `connectionId`，可附 `code` 和 `message`。自部署 Server 只接受该连接的 Host 作此响应，转发给发起方并删除待处理连接。
@@ -914,6 +934,19 @@ Host `HostAttentionTracker`，保持多端收件箱与盲信号一致。
 调用端在结果未知时不得盲目重发官方 Harness mutation。rc.2 内层 `rpcId` 保持 Harness 的
 原生关联语义；alpha 保持官方 Gateway 的 `{ ok, value|error }` envelope；外层 request id
 只关联隧道 response/error。
+
+### 第三方插件流（plugin.stream.v1）
+
+Host 通过 `harness.transport.describe` 声明可选能力 `plugin.stream.v1`。没有该能力时 Client 禁止尝试打开。使用现有认证 Noise 连接和独立的 `plugin.stream` RPC，响应为 `{ id }`。所有请求严格校验字段，id 为每条连接内一次性 UUID。
+
+| 方向 | 操作 | 语义 |
+| --- | --- | --- |
+| Client → Host | `{op:"open", id, deviceId, packageName, endpoint}` | deviceId 必须等于本机 Host，包名及精确端点须匹配活动注册和本机授权 |
+| Client → Host | `{op:"data", id, seq, bytes}` | Host 插件读取后才返回 RPC 成功 |
+| Host → Client | `plugin.stream.frame` 事件携带 `{op:"data", id, seq, bytes}` | Client 读取后发送 `{op:"ack", id, seq}` RPC |
+| 双向 | `{op:"close", id}` | Client 走 RPC，Host 走同名帧事件，关闭幂等 |
+
+两个方向独立从 seq 0 连续递增，每方向窗口一帧，bytes 为 1–24576 字节的规范 Base64。单帧等待消费最多 30 秒。每条连接最多 16 条活动流，累计最多打开 65536 个不同 ID。重复、乱序或超时终止对应传输，不续传、不重放。权限仅绑定已认证连接上的授权设备和插件处理函数，绝不解析为地址、端口、通用 Typert 调用或 transfer。旧 Client 不使用新能力，既有方法与事件保持原义。
 
 ### 16.4 plugin.route.call
 
@@ -1319,6 +1352,8 @@ Open Params：`{ "streamId", "endpoint", "payload" }`；Close Params：`{ "strea
 `session/control`）或 `$events`。每个 authenticated connection 最多 64 条 Harness Remote stream；
 stream id、取消和断开清理均按 `connectionId` 隔离。
 
+DSH 0.4 移除了 `session/page`。桌面端远程分页沿用 `session/page`，0.4 Host 将同一请求交给 `session/events`，保留地址、分页边界与返回游标。仅当旧分页接口返回 `gateway/invocation-unavailable` 时才尝试别名。恢复待处理队列的 `session/resumeQueue` 仅允许单次调用，禁止重放。
+
 `session/follow` 与 `session/page` 复用官方 `SessionAddress`：仅 catalog 明确标记
 `origin: 'subagent'` 的会话使用 `{ kind: 'subagent', parentSessionId, childSessionId, mode }`；
 普通会话和 fork 会话使用 `{ kind: 'session', sessionId }`。`parentSessionId` 也表示 fork
@@ -1478,7 +1513,7 @@ Host 在每次文件读取和原文件下载分块时重新校验会话、工作
 `outside-root`、`symlink`、`not-regular-file`、`not-found`、`too-large`、`io`），不得包含路径、文件名、
 文件正文或原始文件系统错误。
 桌面端点击已提交用户消息中的上传附件时，侧栏以会话 ID、附件摘要 ID 和文件名定位原件。
-Host 仅接受同一加密连接上通过官方 `session/follow` 或 `session/page` 交付给该会话的结构化附件引用，
+Host 仅接受同一加密连接上通过官方 `session/follow`、`session/page` 或 `session/events` 交付给该会话的结构化附件引用，
 再通过 Host 附件服务定位原件并复用只读文件预览。浏览器提交的本机路径和消息正文中的路径均不能授予附件访问权限。
 附件引用索引随连接回收。该预览沿用现有 Typert 请求与文件大小限制。
 
@@ -1487,8 +1522,10 @@ Host 仅接受同一加密连接上通过官方 `session/follow` 或 `session/pa
 ACP 和 Codex 通过当前连接及会话归属校验后，适用上述只读规则。预览无需恢复线程或切换执行预设。
 
 Codex `dsh/sessionHistory` 的 `permissionPreset` 为当前已确认的权限，未知时为 `null`。
-此时可附带只用于展示的 `lastConfirmedPermissionPreset`（`workspace-write` 或 `danger-full-access`）。
-客户端不得将提示视为当前权限、用于授权或作为下一轮的参数。旧 Host 可省略这些字段。
+此时可附带 `lastConfirmedPermissionPreset`（`workspace-write` 或 `danger-full-access`）。打开对话时客户端可请求
+`thread/resume {threadId, restoreLastConfirmed: true}`，不能同时传 model 或 permissionPreset。
+Host 仅在已卸载且无活动任务、写入者或待审批时使用自身保存的记录恢复，以 App Server 回执为准。
+历史值不得作为当前权限或下一轮参数。旧 Host 可省略这些字段或拒绝恢复请求，客户端仍可浏览历史。
 
 `terminal.enabled` 默认 true。Host 本地开关切换即保存并更新拦截，在后续加密 capability 探测中宣告 `harness.terminal.v1`。
 只允许 unary `terminal/environment|shells|list|create|write|resize|rename|close` 与 stream
@@ -2539,6 +2576,17 @@ or oversized client-local files fail the prompt. Paths absent on the client rema
 text mentions for remote Host resolution.
 At most four files and 192 MiB total are accepted per prompt. Non-absolute and non-native `@` references keep their existing behavior. The remote Host's
 attachment service still controls file acceptance and storage.
+
+Desktop can also convert files selected with **+**, dropped or pasted into absolute
+mentions. In CodeX and ACP sessions, the Client checks references inside the
+session root using `workspaceFiles/stat`. Existing remote references stay text.
+For local regular files the Client uses the negotiated `workspace.upload.v1`
+channel, then substitutes the committed relative path (including any collision
+suffix). Repeated paths in one prompt reuse the same commit. The same four-file
+and 192 MiB aggregate limits apply, subject to the per-transport limit. A failed
+or uncertain upload stops the prompt without automatic retry. Browser file
+uploads use session-bound, one-use receipts on the Client. No local path is
+accepted as an argument to a Host upload RPC.
 
 ### Optional independent connection racing
 
