@@ -404,6 +404,8 @@ Host 仅在该 connectionId 内使用网关提供的 Client 公钥，Client 以 
 
 网关持续重验，向 Host 发送 `agent-share.lease`，载荷为 `{connectionId,grantId,leaseExpiresAt}`。仅匹配的未到期连接可续租，网关约每 60 秒续租，单次最长 180 秒，且不超过授权到期时间。Host 同时检查网关帧时间、绝对到期时间和本地单调时钟。普通同账号连接的恢复租约及心跳不变。控制连接断开、租期届满或收到指向该连接的 `error`（`AGENT_SHARE_REVOKED`、`retryable:false`）立即关闭流和底层传输。禁止恢复票据、离线保活和重放，新连接必须重新授权，失效授权返回 `AGENT_SHARE_FORBIDDEN`。
 
+分享专用 Client 正常关闭 WebSocket 时使用 1000，包括主动取消尚未完成协商的并行备用连接。网关记录 `CONNECTION_CLOSED`，向协商了 `agent-share.close.v1` 的 Host 发送 `agent-share.closed`，载荷为 `{connectionId}`。Host 只释放对应分享隧道，保持控制连接和分享授权。旧 Host 继续通过原有错误帧释放隧道。网关在 5 秒内丢弃原 Host 控制连接发给原 Client 的同一连接的迟到连接应答、信令应答、ICE、握手、Relay 和传输选择帧。已建立的分享直连正常退出时，Client 先结束应用收发和控制连接，等待 Host 关闭 RTC，1 秒后仍未关闭则本地释放。协商此能力后，分享数据通道先关闭时 Host 最多等 1 秒接收网关通知。超时按断线处理，显式 RTC 错误和授权撤销立即处理。
+
 ## 10. Control Channel
 
 ### 10.1 WebSocket
@@ -551,6 +553,7 @@ Server 校验 membership、双方账号归属一致且 Host online 后创建 `co
     "clientIdentityKey": "j0DFrbaPJWJK5bIU6nZ6bslNgp09e14a0bpvPiE4KF8",
     "authorization": "account",
     "preferredTransports": ["lan", "p2p", "turn", "relay"],
+    "maxUploadBytes": 104857600,
     "relayEndpoint": "wss://relay.example/ws",
     "relayTicket": "dshrt.<payload>.<signature>",
     "relayNodeId": "relay-bj-1",
@@ -558,6 +561,12 @@ Server 校验 membership、双方账号归属一致且 Host online 后创建 `co
   }
 }
 ```
+
+`maxUploadBytes` 是可选实现扩展：正安全整数，最大 1 GiB。Server 配置了 TURN/Relay
+文件传输上限时在 `connect.incoming` 中下发；Host 必须把生效值（不超过 1 GiB）以
+`workspace.upload.relay.max.<bytes>.v1` 能力声明给当前 Client，并在上传 open、chunk、
+commit 以及下载/读取额度检查中重新校验。缺少该字段时保持原有的
+`memberUploadExpiresAt` / 默认分档。LAN/P2P 流量不经过 Server，仍按插件的 1 GiB 上限处理。
 
 当双方声明 `transport.relay.attach` 且 Server 选择独立 Relay 时，`connect.accepted` 同样
 携带 `relayEndpoint`、节点绑定的短期 `relayTicket`、`relayNodeId` 和 `relayEpoch`。Host 和
@@ -843,7 +852,7 @@ Go 使用 `codex/<threadId>`、`claude/<sessionId>` 或 `acp:<backend>/<sessionI
 `room-stop {room}` 暂停，`room-delete {room}` 释放当前连接的群成员，群记录和索引发布 `deleted: true`。删除标记仅在当前连接内有界保留，不删除后端会话历史。
 `room-seat-remove {room,seat}` 和 `room-seat-rebind {room,seat,agent?,session?,cwd?,mode?}` 分别发布 `seatRemove` 和 `seatRebind`。重绑本机席位时须空闲，指定的历史会话键必须匹配目标后端且未在本连接打开。外部成员不接受会话键或提权。
 同一会话的自动审批串行提交，每次仅允许一次，撤销或失败后停止后续自动审批，不重试结果未知的决定。
-跨设备时，已启用蜂巢的 Host 信任已认证手机转发的群记录。邻居身份由手机转述，不单独证明下游设备身份。仅当唯一邻居的 `hive` 群目录同时包含该邻居和本机时，访客订阅其 `t/<room>`。按群绑定来源并校验记录的 `at`、`id` 和递增时钟。重读旧流不会重新派发。
+跨设备时，已启用蜂巢的 Host 信任已认证手机转发的群记录。邻居身份由手机转述，不单独证明下游设备身份。仅当唯一邻居的 `hive` 群目录同时包含该邻居和本机时，访客订阅其 `t/<room>`。直连节点的节点卡不列出自身，因此也订阅直连节点的 `hive`，首次答复为 `null` 时本连接不再重试。按群绑定来源并校验记录的 `at`、`id` 和递增时钟。重读旧流不会重新派发。
 群主的 `open` 和指向本机的 `seat` 或 `seatRebind` 建立访客席位。`by=you` 的非开场、非任务回复文字按 `to` 点名，空数组表示群发。`add` 和版本匹配的 `change` 用于手动派单。群记录不能触发权限切换、代答审批或恢复已有会话。工作区只从本机后端目录中选取。
 群主只接收对应成员的回复、错误和匹配当前分派版本的任务结果或进度，按记录 ID 去重。
 流关闭后原节点的读者失效。混合读写端点不自动重试。未启用时两个端点均拒绝。外层 RPC 和加密协议不变。
@@ -1450,8 +1459,10 @@ RPC 时仍收到原有格式。显式字节窗口继续使用原有 RPC。
 
 - `workspace.read.binary.open` 接收 `{payload:{args}}`，通过相同的已认证
   `workspaceFiles/readBytes` 入口验证会话和路径。桌面整文件读取沿用当前连接的上传额度，
-  同时受 Harness 整文件能力约束。普通 Relay/TURN 与未知路径最多 20 MiB，会员 Relay/TURN
-  与 LAN/P2P 直连最多 32 MiB。原有 Base64 整文件读取同样校验额度。成功返回
+  同时受 Harness 整文件能力约束。普通 Relay/TURN 与未知路径默认最多 20 MiB，会员 Relay/TURN
+  与 LAN/P2P 直连最多 32 MiB；Server 下发 `maxUploadBytes` 时，Relay/TURN 与未知路径的读取额度
+  以该值为准，但 `workspace.read.binary.open` 的整文件读取仍不超过
+  `MAX_COMPLETE_WORKSPACE_READ_BYTES`（32 MiB）。原有 Base64 整文件读取同样校验额度。成功返回
   `{kind:"chunked",transferId,totalBytes,totalChunks,metadata}`，元数据保留原响应值的其他字段。
   空文件和 Gateway 业务错误返回 `{kind:"inline",response}`。
 - `workspace.read.binary.chunk` 接收 `{transferId,index}`，索引从 0 开始。响应携带
@@ -1469,8 +1480,9 @@ RPC 时仍收到原有格式。显式字节窗口继续使用原有 RPC。
 
 支持该能力的桌面端和移动端可分块下载原文件，移动端也用它读取预览内容。它沿用
 `workspaceFiles/stat` 和显式范围的 `workspaceFiles/readBytes` 权限，绕过整文件预览的
-32 MiB 缓冲。普通 Relay/TURN 与未知路径最多 20 MiB，有效会员 Relay/TURN 最多 100 MiB。
-LAN/P2P 直连每个文件最多 1 GiB。Host 不写入文件。
+32 MiB 缓冲。普通 Relay/TURN 与未知路径默认最多 20 MiB，有效会员 Relay/TURN 默认最多 100 MiB；
+Server 下发 `maxUploadBytes` 时以该值为准（不超过 1 GiB）。LAN/P2P 直连每个文件最多 1 GiB。
+Host 不写入文件。
 
 - `workspace.download.open` 接收 `{sessionId,path}`，绑定当前加密连接和当时的文件标识，
   返回 `{transferId,totalBytes}`。Host 声明 `workspace.download.chunk.1m.v1` 时，Client 可传入
@@ -1624,7 +1636,7 @@ Host 声明 `agent.acp.fork.message.v1` 时，`session/fork` 支持可选参数 
 `antigravity` 后端将其映射为上游 `_meta.jetbrains.air.fork.messageId` 精确按轮次分叉；不支持的后端收到 `messageId`
 时必须 fail-closed 返回 `METHOD_NOT_ALLOWED`，不得静默退回整会话分叉。
 
-OpenCode 原生归档要求 `agent.acp.opencode.archive.v1`。`dsh/sessionArchive` 的严格参数
+OpenCode 原生归档要求 `agent.acp.opencode.archive.v1`，仅在已就绪的适配器有私有原生 API 时通告。`dsh/sessionArchive` 的严格参数
 为 `{ backend: "opencode", sessionId: nativeId }`，不接受 Client cwd、URL 或附加 payload。
 Host 按 CLI 帮助中的参数能力决定是否启动私有 HTTP listener；不支持网络参数的 ACP
 构建仍可通过 stdio 提供会话列表、历史和对话。此时归档返回 `OPENCODE_ARCHIVE_UNAVAILABLE`，
@@ -1684,6 +1696,8 @@ Host 声明 `agent.acp.session.tools.v1` 后，Remote Tools 可将已发现的 A
 `dsh/sessionList` 接受可选 `offset`（0–100000），传入时返回当前目录页的 `items` 和 `hasMore`。
 `dsh/sessionStatus` 接收显式 `backend`、原生 `sessionId` 与 `workspacePath`，根据 Host 已创建或从后端目录验证的会话根核对路径，再返回 `{ status }`（`idle`、`running`、`needs_user_input`）。查询不认领会话。
 `session/prompt`、`session/cancel` 和 `dsh/sessionHistory` 可携带同样的 backend 和 workspacePath 约束。路径必须等于经 Host realpath 校验的会话根，历史读取兼容带后端前缀的 sessionId。Host 保留原连接归属、审批和中断边界，向上游发送前移除 workspacePath。ACP 工具使用原有 `session/new` 和文字 Prompt，一次操作使用一个本机内存去重的 operationId。
+
+OpenCode 目录在没有置顶项时显式返回 `pinnedSessionIds: []`。OpenCode 历史中，只有可关联到真实终态的轮次才发出 `turn/end`，其余保留 `step/end`。会话当前运行状态以 `running` 为准。
 
 Host 声明 `agent.acp.history.page.v1` 时，`dsh/sessionHistory` 支持可选分页参数 `beforeSeq`
 （非负安全整数）与 `maxMessages`（`1..200`，默认 60）：Host 按最近可见消息与完整工具调用对
@@ -1902,7 +1916,7 @@ ACP 同时要求调用连接的 peer 仍有效、backend 可用、session owner 
 | `workspace.upload.commit` | `{sessionId, uploadId}` | `{name, path, bytes}` |
 | `workspace.upload.abort` | `{sessionId, uploadId}` | `{aborted:true}` |
 
-- `open`：`totalBytes` 是非负整数：Host 验证当前连接为 LAN 或直接 P2P 时最大 1 GiB（1,073,741,824 bytes）；TURN、Relay 普通用户最大 20 MiB，有效会员最大 100 MiB；未知路径最大 20 MiB。Gateway 可在发给 Host 的 `connect.incoming` 中给出 `memberUploadExpiresAt`（Unix 毫秒）。Host 在该时间之前可向当前客户端声明 `workspace.upload.relay.100m.v1`，缺少该字段或已到期时按普通额度处理。Host 在 open、chunk 和 commit 重新检查实际路径；回退至中继或会员到期后超过当前额度时拒绝并清理未提交数据。旧 Host 可保留 20 MiB 限额，Client 不得自动重传。`name` 是单个文件名，UTF-8 编码最多
+- `open`：`totalBytes` 是非负整数：Host 验证当前连接为 LAN 或直接 P2P 时最大 1 GiB（1,073,741,824 bytes）；TURN、Relay 默认普通用户最大 20 MiB，有效会员最大 100 MiB；未知路径默认最大 20 MiB。Gateway 可在发给 Host 的 `connect.incoming` 中给出 `memberUploadExpiresAt`（Unix 毫秒）或 `maxUploadBytes`（字节，最大 1 GiB）。`maxUploadBytes` 存在时，Host 以该值覆盖 TURN/Relay/未知路径的默认分档，并通过 `workspace.upload.relay.max.<bytes>.v1` 声明给 Client；`memberUploadExpiresAt` 在该时间之前可声明 `workspace.upload.relay.100m.v1`，缺少该字段或已到期时按普通额度处理。两者同时存在时以 `maxUploadBytes` 为准。Host 在 open、chunk 和 commit 重新检查实际路径；回退至中继或会员到期后超过当前额度时拒绝并清理未提交数据。旧 Host 可保留 20 MiB 限额，Client 不得自动重传。`name` 是单个文件名，UTF-8 编码最多
   220 bytes；禁止 `/`、`\`、ASCII 控制字符、DEL、`<>:"|?*`、`.`、`..`、尾部点/空格、
   Windows 保留名，以及 Host 临时文件前缀 `.dsh-upload-`。不能传 `cwd`、目标目录或目标路径。
   未协商二进制扩展时，Host 返回 `chunkBytes: 65536`，表示后续每块**解码后**最多 64 KiB。
@@ -2266,7 +2280,7 @@ Control 和 RPC 的错误码字段均接受非空扩展字符串。子系统扩�
 | Codex App Server / Agent ACP transfer | 512 KiB chunk；288 MiB；每连接输入/输出各 2 个；2 min idle |
 | 工作区二进制下载 | 默认每块 512 KiB，协商后可用 1 MiB；每连接最多同时下载 2 个文件 |
 | RPC text input | 64 KiB |
-| Workspace upload file | LAN / direct P2P：1 GiB；TURN / Relay：普通 20 MiB、会员 100 MiB；未知：20 MiB；允许零字节 |
+| Workspace upload file | LAN / direct P2P：1 GiB；TURN / Relay：Server 下发 `maxUploadBytes` 时以该值为准（≤1 GiB），否则普通 20 MiB、会员 100 MiB；未知：同上；允许零字节 |
 | Workspace upload chunk（解码后） | JSON 为 64 KiB，协商 binary-v1 后为 256 KiB，以 open 返回的 chunkBytes 为准 |
 | Workspace active uploads / connection | 2；2 min idle 后回收 |
 | Workspace active uploads / Host | 4 |
@@ -2640,7 +2654,7 @@ A Host advertising `sameLinkIpv6PairProbe: true` also accepts an optional `sameL
 
 A Linux Host advertising `dsh.web.lan.ipv6.v1` accepts `dsh.web.lan.direct.open({sameLinkIpv6Pair})` from IPv6-capable Clients. The Host revalidates the selected direct ICE pair, gateway-free route and neighbor before binding its selected IPv6 address. The grant URL uses a bracketed IPv6 literal. Bootstrap, HTTP and WebSocket requests must originate from the verified peer IPv6 address. The lease closes when the parent connection closes or when the selected pair or on-link validation changes.
 
-With `dsh.web.lan.direct.v1`, `harness.transport.describe` also reports the optional boolean `dshWebLanReady`, reflecting the Host-side mode of this authenticated connection at discovery. If a browser sees LAN but the Host reports false, it selects hostc. The capability itself remains stable across in-band transport upgrades. A Host advertising `dsh.web.lan.direct.v1` accepts `dsh.web.lan.direct.open({})` over the authenticated LAN Noise connection. The response contains a UUID `sessionId`, a canonical HTTP root `url` on the selected Host RFC1918 IPv4 or same-machine 127.0.0.1, with an ephemeral port, a 32-byte base64url `browserGrant` and Unix-millisecond `expiresAt`. The grant expires after 30 seconds and can be redeemed once.
+With `dsh.web.lan.direct.v1`, `harness.transport.describe` also reports the optional boolean `dshWebLanReady`, reflecting listener readiness for the supplied sameLinkIpv6Pair, or IPv4 and loopback readiness when the pair is omitted. If a browser sees LAN but the Host reports false, it selects hostc. The capability itself remains stable across in-band transport upgrades. A Host advertising `dsh.web.lan.direct.v1` accepts `dsh.web.lan.direct.open({})` over the authenticated LAN Noise connection. The response contains a UUID `sessionId`, a canonical HTTP root `url` on the selected Host RFC1918 IPv4 or same-machine 127.0.0.1, with an ephemeral port, a 32-byte base64url `browserGrant` and Unix-millisecond `expiresAt`. The grant expires after 30 seconds and can be redeemed once.
 
 The browser opens `/__remote/browser` and signals its opener with `dsh.web.ready`. The opener checks the window and exact origin before posting `{type: "dsh.web.grant", browserGrant}`. The landing page submits the grant to same-origin `POST /__remote/session`. WebViews can use the same form or present the grant as `X-DSH-Web-Grant` to `GET /__remote/session-bootstrap`. Redemption sets an HttpOnly session cookie. The Host checks the cookie before forwarding HTTP or upgrading WebSocket. Anonymous requests receive 401, including the two bootstrap HTML pages, which contain no application data. The upstream DSH credential stays on the Host.
 

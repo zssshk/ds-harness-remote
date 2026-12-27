@@ -25,7 +25,7 @@ import {
 } from '@ds-harness-remote/protocol'
 import { AGENT_SHARE_LEASE_MS, ApiError, Store } from './store.js'
 import { Logger, type LogLevel } from './logger.js'
-import { normalizeGatewayOptions, normalizeMaxFramesPerSec, parseWebrtcFallbackTimeoutMs, type GatewayTimingOptions } from './config.js'
+import { normalizeGatewayOptions, normalizeMaxFramesPerSec, parseMaxUploadBytes, parseWebrtcFallbackTimeoutMs, type GatewayTimingOptions } from './config.js'
 
 export interface GatewayOptions extends GatewayTimingOptions {
   p2p?: P2pSignaling
@@ -37,6 +37,8 @@ export interface GatewayOptions extends GatewayTimingOptions {
   /** Allow WebRTC transports on the main Control connection. */
   webrtcEnabled?: boolean
   webrtcFallbackTimeoutMs?: number
+  /** Optional TURN/Relay file-transfer limit handed to the Host per connection. */
+  maxUploadBytes?: number
   /** Called when an online Host updates its accepted `AttentionDigest`. */
   onAttentionSignal?: (hostId: string, hostName: string, digest: AttentionDigest) => void
   /** Called when a Host disconnects, is replaced, or is invalidated. */
@@ -166,6 +168,7 @@ export class Gateway {
   readonly turnEnabled: boolean
   readonly webrtcEnabled: boolean
   private readonly webrtcFallbackTimeoutMs?: number
+  private readonly maxUploadBytes?: number
   readonly helloTimeoutMs: number
   readonly heartbeatIntervalMs: number
   readonly heartbeatDisconnectMs: number
@@ -187,6 +190,7 @@ export class Gateway {
     this.turnEnabled = options.turnEnabled === true
     this.webrtcEnabled = options.webrtcEnabled !== false
     this.webrtcFallbackTimeoutMs = parseWebrtcFallbackTimeoutMs(options.webrtcFallbackTimeoutMs)
+    this.maxUploadBytes = parseMaxUploadBytes(options.maxUploadBytes)
     this.onAttentionSignal = options.onAttentionSignal
     this.onAttentionClear = options.onAttentionClear
     const publicUrl = new URL(origin)
@@ -837,6 +841,7 @@ export class Gateway {
           ? { authorization: 'agent-share' as const, grantId: shareGrant.grantId, scope: AGENT_SHARE_SCOPE, leaseExpiresAt: link.share.leaseExpiresAt }
           : { authorization: 'account' as const }),
         preferredTransports: link.preferredTransports,
+        ...(this.maxUploadBytes === undefined ? {} : { maxUploadBytes: this.maxUploadBytes }),
         ...(link.fastLan && { fastLan: true }),
       }))
       return

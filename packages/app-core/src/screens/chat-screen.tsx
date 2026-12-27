@@ -31,7 +31,7 @@ import {
   shouldCommitDrawerOpen,
   shouldStartSwipeRightToOpen,
 } from '../lib/gesture-swipe-rules'
-import { isAnySheetVisible } from '../ui/sheet'
+import { isAndroidModalVisible, useAndroidModalBack } from '../ui/android-modal-back'
 import { formatHandoffPayload, type PendingHandoffDraft } from '../lib/handoff-context'
 import { codexParentSession } from '../services/codex-subagents'
 import { isSubagentSession } from '../lib/session-kind'
@@ -217,18 +217,18 @@ function useEdgeSwipeOpen(
           return false
         },
         onMoveShouldSetPanResponder: (evt, g) => {
-          if (splitNav || drawerOpenRef.current || isAnySheetVisible() || hasInlineSelection()) return false
+          if (splitNav || drawerOpenRef.current || isAndroidModalVisible() || hasInlineSelection()) return false
           const startX = resolveSwipeStartX(touchStartXRef.current, evt.nativeEvent?.pageX, g.dx)
           return shouldStartSwipeRightToOpen({ dx: g.dx, dy: g.dy, x0: startX }, trajectoryRef.current)
         },
         onMoveShouldSetPanResponderCapture: (evt, g) => {
-          if (splitNav || drawerOpenRef.current || isAnySheetVisible() || hasInlineSelection()) return false
+          if (splitNav || drawerOpenRef.current || isAndroidModalVisible() || hasInlineSelection()) return false
           const startX = resolveSwipeStartX(touchStartXRef.current, evt.nativeEvent?.pageX, g.dx)
           return shouldStartSwipeRightToOpen({ dx: g.dx, dy: g.dy, x0: startX }, trajectoryRef.current)
         },
         onPanResponderTerminationRequest: () => false,
         onPanResponderGrant: (evt, g) => {
-          if (splitNav || drawerOpenRef.current || isAnySheetVisible() || hasInlineSelection()) return
+          if (splitNav || drawerOpenRef.current || isAndroidModalVisible() || hasInlineSelection()) return
           draggingRef.current = true
           const grantX = Number.isFinite(g.x0) && g.x0 !== 0 ? g.x0 : evt.nativeEvent?.pageX
           const preGrantDx = computePreGrantDx(touchStartXRef.current, grantX, g.dx)
@@ -991,6 +991,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
 }: ChatConversationPaneProps) {
   const reduceMotion = useReduceMotion()
   const session = useAppStore(state => state.selectedSession)
+  const opencodeArchiveSupported = useAppStore(state => state.opencodeArchiveSupported)
   const archivedSessionIds = useAppStore(state => state.archivedSessionIds)
   const pinnedSessionIds = useAppStore(state => state.pinnedSessionIds)
   // Legacy Hosts keep the 8s poll; event-capable Hosts use `$events` + `session/control`.
@@ -1257,6 +1258,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
           stagedFiles: baselineFiles,
           transportMode: transport.mode,
           memberRelayUpload: transport.memberRelayUpload,
+          maxUploadBytes: transport.maxUploadBytes,
           canAttachImages,
         })
         const latest = useAppStore.getState()
@@ -2008,6 +2010,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
   }, [acpReadOnly, beginSendScroll, connected, currentSessionId, sendMessage, sendReady])
 
   const sessionIsBot = session !== undefined && isKnownBotSessionId(session.sessionId, botTeamState, memoryScope)
+  useAndroidModalBack(session !== undefined && !sessionIsBot && previewImageUri !== undefined, () => setPreviewImageUri(undefined))
   if (session === undefined || sessionIsBot) {
     const emptyHeader = (
       <>
@@ -2115,8 +2118,8 @@ const ChatConversationPane = memo(function ChatConversationPane({
     const targetSessionId = session.sessionId
     const sendSessionGen = sessionGenerationRef.current
     if (submittedFiles.length > 0) {
-      const { mode: transportModeAtStart, memberRelayUpload } = useAppStore.getState().connection.stats
-      const maxBytesAtStart = workspaceUploadMaxBytes(transportModeAtStart, memberRelayUpload)
+      const { mode: transportModeAtStart, memberRelayUpload, maxUploadBytes: serverMaxUploadBytes } = useAppStore.getState().connection.stats
+      const maxBytesAtStart = workspaceUploadMaxBytes(transportModeAtStart, memberRelayUpload, serverMaxUploadBytes)
       const oversizedFile = submittedFiles.find(
         file => !(typeof file.remotePath === 'string' && file.remotePath.trim().length > 0)
           && typeof file.content !== 'string'
@@ -2129,6 +2132,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
             oversizedFile.name,
             formatUploadLimit(maxBytesAtStart),
             isDirectTransportMode(transportModeAtStart),
+            serverMaxUploadBytes === undefined,
           ),
         )
         return
@@ -2178,8 +2182,8 @@ const ChatConversationPane = memo(function ChatConversationPane({
         const code = (uploadError as { code?: string })?.code
         const activeFile = failingFile ?? submittedFiles[0]
         const activeName = activeFile?.name ?? ''
-        const { mode: transportMode, memberRelayUpload } = useAppStore.getState().connection.stats
-        const maxTransportBytes = workspaceUploadMaxBytes(transportMode, memberRelayUpload)
+        const { mode: transportMode, memberRelayUpload, maxUploadBytes: serverMaxUploadBytes } = useAppStore.getState().connection.stats
+        const maxTransportBytes = workspaceUploadMaxBytes(transportMode, memberRelayUpload, serverMaxUploadBytes)
         let errorMsg: string
         if (code === 'FEATURE_NOT_SUPPORTED' || code === 'UPLOAD_WORKSPACE_UNAVAILABLE') {
           errorMsg = strings.chat.uploadUnavailable
@@ -2188,6 +2192,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
             activeName,
             formatUploadLimit(maxTransportBytes),
             isDirectTransportMode(transportMode),
+            serverMaxUploadBytes === undefined,
           )
         } else {
           errorMsg = strings.chat.uploadFileFailed(activeName, (uploadError as Error).message)
@@ -2502,7 +2507,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
       const supportsNativeArchive = session.backend === undefined
         || session.backend === 'harness'
         || session.backend === 'codex'
-        || session.backend === 'opencode'
+        || (session.backend === 'opencode' && opencodeArchiveSupported)
       if (supportsNativeArchive) {
         await archiveSession(previousId)
       } else {
@@ -2550,7 +2555,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
     && (sessionBackend === 'harness' || isAcpManagedBackend(sessionBackend))
   const sessionPinned = canPinCurrentSession && pinnedSessionIds.includes(session.sessionId)
   const canArchiveSession = !isSubagentSession(session)
-    && (sessionBackend === 'harness' || sessionBackend === 'codex' || sessionBackend === 'opencode')
+    && (sessionBackend === 'harness' || sessionBackend === 'codex' || (sessionBackend === 'opencode' && opencodeArchiveSupported))
   const sessionArchived = sessionBackend === 'harness' && archivedSessionIds.includes(session.sessionId)
 
   const runAfterHeaderPopover = (action: () => void) => {
@@ -2832,6 +2837,17 @@ const ChatConversationPane = memo(function ChatConversationPane({
       )}
     </>
   const showSyncBanner = connected && busy === `session:${session.sessionId}`
+  const expandedComposerInput = {
+    selection: mentionInput.selection,
+    onChangeText: (value: string) => {
+      mentionInput.onChangeText(value)
+      mentionInput.closeMention()
+    },
+    onSelectionChange: (event: Parameters<typeof mentionInput.onSelectionChange>[0]) => {
+      mentionInput.onSelectionChange(event)
+      mentionInput.closeMention()
+    },
+  }
   return (
     <ChatImageProvider value={imageLoader}>
       <MarkdownLinkProvider onLinkPress={onOpenLink} onFilePress={openWorkspaceFile} canStatFiles={connected}>
@@ -2986,7 +3002,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
               hasComposerContent={hasComposerContent} connected={connected} editable={inputEditable}
               composerDisabled={composerDisabled} sendDisabled={sendDisabled} sending={sendGraceActive}
               compactComposer={compactComposer} composerInputMaxHeight={composerInputMaxHeight}
-              onOpenExpand={() => setComposerExpanded(true)}
+              onOpenExpand={() => { closeMentionRef.current?.(); setComposerExpanded(true) }}
               onOpenActions={openPlusMenu}
               onOpenPrompts={openPromptsPicker}
               onSubmit={() => void submit()} onStop={() => void stopSession()}
@@ -3004,7 +3020,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
         quotes={quotes}
         onRemoveQuote={uploadingFiles ? undefined : removeQuote}
         hasAttachments={images.length > 0 || stagedFiles.length > 0 || stagedReferences.length > 0 || pendingHandoff !== undefined}
-        input={mentionInput}
+        input={expandedComposerInput}
         replyActive={replyActive && !acpReadOnly}
         stopping={stopping}
         sending={sendGraceActive}

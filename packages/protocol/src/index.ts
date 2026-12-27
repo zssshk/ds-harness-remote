@@ -257,6 +257,7 @@ export const controlFrameTypes = [
   'transport.selected',
   'connection.lease.request',
   'agent-share.lease',
+  'agent-share.closed',
   'connection.lease.ack',
   'connection.lease.close',
   'host.attention.signal',
@@ -534,6 +535,7 @@ export interface HelloAckPayload {
   webrtcFallbackTimeoutMs?: number
 }
 
+export const AGENT_SHARE_CLOSE_CAPABILITY = 'agent-share.close.v1'
 export const AGENT_SHARE_CAPABILITY = 'agent-share-v1'
 export const AGENT_SHARE_SCOPE = 'dsh-agent-share/sshDevice'
 
@@ -546,6 +548,8 @@ export interface ConnectRequestPayload {
 export interface ConnectIncomingPayload {
   fastLan?: true
   memberUploadExpiresAt?: number
+  /** Optional Server-configured TURN/Relay file-transfer limit in bytes. */
+  maxUploadBytes?: number
   relayRecoveryTicket?: string
   recoveryTicket?: string
   connectionId: string
@@ -844,13 +848,40 @@ export interface DevicePresenceResponse {
 }
 
 export const MEMBER_RELAY_UPLOAD_CAPABILITY = 'workspace.upload.relay.100m.v1'
-export function workspaceUploadMaxBytes(mode: string | undefined, member = false): number {
-  if (mode === 'LAN' || mode === 'P2P') return 1024 ** 3
+export const MAX_WORKSPACE_UPLOAD_BYTES = 1024 ** 3
+export const WORKSPACE_UPLOAD_RELAY_MAX_CAPABILITY_PREFIX = 'workspace.upload.relay.max.'
+/** Capability advertised by the Host when the Server provides a TURN/Relay file-transfer limit. */
+export function workspaceUploadRelayMaxCapability(bytes: number): string | undefined {
+  if (!Number.isSafeInteger(bytes) || bytes <= 0) return undefined
+  return `${WORKSPACE_UPLOAD_RELAY_MAX_CAPABILITY_PREFIX}${Math.min(bytes, MAX_WORKSPACE_UPLOAD_BYTES)}.v1`
+}
+/** Smallest valid Server-provided TURN/Relay limit from the Host capability set. */
+export function parseWorkspaceUploadRelayMaxBytes(capabilities: readonly string[]): number | undefined {
+  let limit: number | undefined
+  for (const capability of capabilities) {
+    const match = /^workspace\.upload\.relay\.max\.(\d+)\.v1$/u.exec(capability)
+    if (!match) continue
+    const bytes = Number(match[1])
+    if (!Number.isSafeInteger(bytes) || bytes <= 0) continue
+    const clamped = Math.min(bytes, MAX_WORKSPACE_UPLOAD_BYTES)
+    limit = limit === undefined ? clamped : Math.min(limit, clamped)
+  }
+  return limit
+}
+export function workspaceUploadMaxBytes(mode: string | undefined, member = false, maxUploadBytes?: number): number {
+  if (mode === 'LAN' || mode === 'P2P') return MAX_WORKSPACE_UPLOAD_BYTES
+  if (maxUploadBytes !== undefined && Number.isSafeInteger(maxUploadBytes) && maxUploadBytes > 0) {
+    return Math.min(maxUploadBytes, MAX_WORKSPACE_UPLOAD_BYTES)
+  }
   return (member && (mode === 'TURN' || mode === 'Relay') ? 100 : 20) * 1024 ** 2
 }
 
+export { formatWorkspaceUploadBytes } from './format.js'
+
 export interface TransportStats {
   memberRelayUpload?: boolean
+  /** Server-provided TURN/Relay file-transfer limit, already clamped to 1 GiB. */
+  maxUploadBytes?: number
   mode: 'LAN' | 'P2P' | 'TURN' | 'Relay' | 'Disconnected'
   connected: boolean
   rttMs?: number
@@ -1455,6 +1486,7 @@ export function parseRemoteWorkspaceTypes(value: unknown): RemoteWorkspaceTypeDe
 }
 
 const grantIdSchema = z.string().min(1).max(256).refine(value => value === value.trim())
+export const agentShareClosedSchema = z.object({ connectionId: z.string().min(1).max(128) })
 export const agentShareLeaseSchema = z.object({
   connectionId: z.string().min(1),
   grantId: grantIdSchema,
@@ -1472,6 +1504,7 @@ export const connectRequestPayloadSchema = z.object({
 export const connectIncomingPayloadSchema = z.object({
   fastLan: z.literal(true).optional(),
   memberUploadExpiresAt: z.number().int().positive().optional(),
+  maxUploadBytes: z.number().int().positive().max(MAX_WORKSPACE_UPLOAD_BYTES).optional(),
   relayRecoveryTicket: z.string().min(1).max(4096).optional(),
   recoveryTicket: z.string().min(1).max(4096).optional(),
   connectionId: z.string().min(1),
@@ -1588,6 +1621,7 @@ const controlFramePayloadSchemas: Record<ControlFrameType, z.ZodType> = {
   'transport.selected': transportSelectedPayloadSchema,
   'connection.lease.request': connectionLeaseRequestSchema,
   'agent-share.lease': agentShareLeaseSchema,
+  'agent-share.closed': agentShareClosedSchema,
   'connection.lease.ack': connectionLeaseAckSchema,
   'connection.lease.close': z.object({ connectionId: z.string().min(1).max(128) }),
   'host.attention.signal': hostAttentionSignalPayloadSchema,
