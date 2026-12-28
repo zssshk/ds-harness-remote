@@ -676,6 +676,8 @@ export const controlCapabilities = [
  */
 export const WORKSPACE_DOWNLOAD_CAPABILITY = 'workspace.download.binary.v1' as const
 export const WORKSPACE_OFFICE_DOWNLOAD_CAPABILITY = 'workspace.download.office.v1' as const
+export const WORKSPACE_DOWNLOAD_WINDOW_CAPABILITY = 'workspace.download.window.4.v1' as const
+export const WORKSPACE_DOWNLOAD_WINDOW = 4
 export const WORKSPACE_DOWNLOAD_LARGE_CHUNK_CAPABILITY = 'workspace.download.chunk.1m.v1' as const
 export const AGENT_BACKENDS_CAPABILITY = 'agent.backends.v1' as const
 export const DSH_GO_AGENTS_CAPABILITY = 'dsh.go.agents.v1' as const
@@ -689,6 +691,7 @@ export const workspaceDownloadFileSchema = z.object({
 
 export const workspaceDownloadOpenSchema = workspaceDownloadFileSchema.extend({
   chunkBytes: z.literal(WORKSPACE_DOWNLOAD_LARGE_CHUNK_BYTES).optional(),
+  window: z.literal(WORKSPACE_DOWNLOAD_WINDOW).optional(),
   office: z.enum(['officeKit', 'officeToPdf']).optional(),
 })
 
@@ -703,6 +706,7 @@ export const workspaceDownloadDescriptorSchema = z.object({
   transferId: z.string().uuid(),
   totalBytes: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
   chunkBytes: z.literal(WORKSPACE_DOWNLOAD_LARGE_CHUNK_BYTES).optional(),
+  window: z.literal(WORKSPACE_DOWNLOAD_WINDOW).optional(),
   office: workspaceOfficeMetadataSchema.strict().optional(),
 }).strict()
 
@@ -741,10 +745,12 @@ export const harnessCapabilityValues = [
   WORKSPACE_DOWNLOAD_CAPABILITY,
   WORKSPACE_OFFICE_DOWNLOAD_CAPABILITY,
   WORKSPACE_DOWNLOAD_LARGE_CHUNK_CAPABILITY,
+  WORKSPACE_DOWNLOAD_WINDOW_CAPABILITY,
   'workspace.read.binary.v1',
   'codex.appserver.v1',
   'codex.appserver.transfer.v1',
   'codex.project.manage.v1',
+  'codex.commands.v1',
   'plugin.route.v1',
   'plugin.stream.v1',
   AGENT_BACKENDS_CAPABILITY,
