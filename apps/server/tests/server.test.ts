@@ -215,6 +215,15 @@ describe('account and device authorization', () => {
     for (const item of legacy.data.items) expect(item).not.toHaveProperty('identityKey')
   })
 
+  it('reports no paid membership for an authenticated device', async () => {
+    const client = await device()
+    expect((await request('/devices/self/membership', 'GET')).status).toBe(401)
+    const result = await request('/devices/self/membership', 'GET', undefined, client.accessToken)
+    expect(result.status).toBe(200)
+    expect(result.data).toEqual({ status: 'none', expiresAt: null })
+    expect(await new RemoteServerApi(base, client.accessToken).deviceAccountMembership()).toEqual({ status: 'none' })
+  })
+
   it('authorizes mobile and account Host renames and rejects other device roles', async () => {
     const host = await device('host')
     const client = await device('client')

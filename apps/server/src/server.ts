@@ -556,6 +556,12 @@ export function createRemoteServer(config: Config) {
       json(res, 200, { status: 'revoked' }); return
     }
     if (method === 'GET' && path === '/api/v1/me') { json(res, 200, descriptor(deviceAuth(req))); return }
+    if (method === 'GET' && path === '/api/v1/devices/self/membership') {
+      deviceAuth(req)
+      // Self-hosted relays have no paid membership; report none so the
+      // client's membership refresh succeeds instead of hitting a 404.
+      json(res, 200, { status: 'none', expiresAt: null }); return
+    }
     if (method === 'GET' && path === '/api/v1/turn/credentials') {
       const source = deviceAuth(req)
       const connectionId = requestUrl.searchParams.get('connection_id') ?? ''
