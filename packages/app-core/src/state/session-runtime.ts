@@ -195,7 +195,7 @@ export class SessionRuntime {
         return
       }
       cancel()
-      void state.openSession(selected, { fillCompletedTurn: false, recoveryAttempt: attempt })
+      void state.openSession(selected, { fillCompletedTurn: false, recoveryAttempt: attempt, resume: true })
     }
     connectionLog('session-restore', { generation, phase: 'scheduled', attempt, delayMs })
     const timer = setTimeout(restore, delayMs)

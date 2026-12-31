@@ -717,8 +717,11 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
       // model catalog belong to the previous session and must not leak into the
       // new one (stuck pagination spinners, codex prompts sent with the previous
       // session's model).
+      // Resume after a reconnect: keep the already-loaded history usable and
+      // refresh the tail in the background instead of blocking on sync.
+      const resuming = options?.resume === true && preservedMessages !== undefined && preservedMessages.length > 0
       set(state => ({
-        busyAction: `session:${session.sessionId}`,
+        busyAction: resuming ? (state.busyAction?.startsWith('session:') ? undefined : state.busyAction) : `session:${session.sessionId}`,
         harnessTimeline: undefined,
         codexReadySessionId: undefined,
         acpReadOnlySessionId: undefined,

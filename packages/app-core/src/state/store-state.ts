@@ -214,7 +214,7 @@ export interface AppState {
   connectDevice(device: RemoteDevice, options?: { forceRelay?: boolean }): Promise<boolean>
   reconnect(options?: { forceRelay?: boolean; restoreSession?: boolean }): Promise<boolean>
   disconnect(): Promise<void>
-  openSession(session: RemoteSession, options?: { fillCompletedTurn?: boolean; recoveryAttempt?: number }): Promise<boolean>
+  openSession(session: RemoteSession, options?: { fillCompletedTurn?: boolean; recoveryAttempt?: number; resume?: boolean }): Promise<boolean>
   updateCodexGoal(sessionId: string, update: { objective: string } | { status: 'active' | 'paused' }): Promise<boolean>
   sendMessage(text: string, images?: PromptImage[], reuseRpcId?: string, files?: import('../types').ChatFile[]): Promise<SendMessageResult>
   retrySendMessage(itemId: string): Promise<boolean>

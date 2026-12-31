@@ -373,7 +373,7 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
         if (get().selectedDevice?.deviceId !== device.deviceId || get().connection.phase !== 'connected') return false
         const session = get().selectedSession
         if (options.restoreSession !== false && session !== undefined) {
-          return get().openSession(session, { fillCompletedTurn: false, recoveryAttempt: 0 })
+          return get().openSession(session, { fillCompletedTurn: false, recoveryAttempt: 0, resume: true })
         }
         return true
       })()
@@ -419,7 +419,7 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
           && !get().busyAction?.startsWith('session:')
           && (runtime.activeCodexStream === undefined || get().codexReadySessionId !== selected.sessionId)
         ) {
-          void get().openSession(selected, { fillCompletedTurn: false })
+          void get().openSession(selected, { fillCompletedTurn: false, resume: true })
         } else if (
           selected?.backend === 'codex'
           && runtime.activeCodexStream !== undefined
@@ -432,7 +432,7 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
           && !get().busyAction?.startsWith('session:')
           && runtime.activeCursorStream === undefined
         ) {
-          void get().openSession(selected, { fillCompletedTurn: false })
+          void get().openSession(selected, { fillCompletedTurn: false, resume: true })
         } else if (selected && isAcpManagedBackend(selected.backend) && selected.running && runtime.activeCursorStream !== undefined
           && !get().busyAction?.startsWith('session:') && get().busyAction !== 'send-message') {
           // The live subscription is still open. Closing it via openSession drops
