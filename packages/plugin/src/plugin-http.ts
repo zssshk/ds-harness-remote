@@ -1,8 +1,13 @@
+import { z } from 'zod'
+import { Readable } from 'node:stream'
+import { GrindUpload } from './grind-upload.js'
+import { grindRequestSchema } from '@ds-harness-remote/protocol'
 import type { Context } from '@deepseek-ai/cordis'
 import { MAX_SECURE_MESSAGE_BYTES, type PluginHttpCall } from '@ds-harness-remote/protocol'
 import { browserCookie, resolvePluginWebRuntime } from './dsh-web-upstream.js'
 import { BOT_ENDPOINT, isBuiltInPluginPackage, parseHttpEndpointKey, validHttpEndpoint, type ParsedHttpEndpoint } from './plugin-http-policy.js'
 import { withSignal } from './plugin-route-dispatcher.js'
+import type { OwnerPeerLike } from './owner-peer.js'
 import { RpcError } from './safe-error.js'
 
 type Fiber = Context['fiber']
@@ -38,7 +43,7 @@ export type HttpRouteResolution =
 
 // WebServer keeps the exact route object, but drops its registering Context.
 // Capture only successful registrations. Never attribute an existing route by prefix.
-export function observeWebRoutes(ctx: Context): void {
+export async function observeWebRoutes(ctx: Context): Promise<void> {
   const server = ctx.reflect._getImpl('webServer')?.value as WebServer | undefined
   if (!server || !(server.exact instanceof Map) || typeof server.register !== 'function' || !Object.isExtensible(server)) return
   const target = server
@@ -78,22 +83,47 @@ export function observeWebRoutes(ctx: Context): void {
       else Reflect.deleteProperty(target, 'register')
     }
   }, 'Remote WebServer route ownership')
+  try { await remountGrindRoutes(ctx, server) } catch {
+    ctx.logger.warn('Grind HTTP routes could not be remounted.')
+  }
 }
 
-function loaderName(ctx: Context, fiber: Fiber): string | undefined {
+// WebServer discards the registering context. A pre-existing study route is
+// only a trigger: never trust its path or forward to an unobserved handler.
+// Grind mounts all HTTP routes in one direct ctx.inject(['webServer']) child.
+async function remountGrindRoutes(ctx: Context, server: WebServer): Promise<void> {
+  const study = server.prefixes instanceof Map && server.prefixes.get('/diagnostic-tutor/study')
+  if (!study || webOwners.has(study)) return
+  let mount: Fiber | undefined
+  for (const runtime of ctx.registry.values()) for (const fiber of runtime.fibers) {
+    if (!Object.hasOwn(fiber.inject, 'webServer') || Object.keys(fiber.inject).length !== 1
+      || fiber.ctx.reflect._getImpl('webServer')?.value !== server) continue
+    const entry = activeEntry(ctx, fiber)
+    if (entry?.options.name !== 'dsh-grind' || entry.fiber?.ctx.fiber !== fiber.parent.fiber) continue
+    if (mount) return // Ambiguous ownership: leave all plugins untouched.
+    mount = fiber
+  }
+  if (mount) await mount.restart()
+}
+
+function activeEntry(ctx: Context, fiber: Fiber) {
   // Cordis FiberState.ACTIVE (the const enum is erased in the runtime bundle).
   if (fiber.uid === null || fiber.state !== 2) return
-  const loader = ctx.get('loader') as { locate(f: Fiber): string | undefined; resolve(id: string): { options: { name: string; disabled?: boolean } } } | undefined
+  const loader = ctx.get('loader') as { locate(f: Fiber): string | undefined; resolve(id: string): { fiber?: Fiber; options: { name: string; disabled?: boolean } } } | undefined
   if (!loader) return
   const id = loader.locate(fiber)
   if (!id) return
   try {
-    const { options } = loader.resolve(id)
-    if (!options.disabled) return options.name
+    const entry = loader.resolve(id)
+    if (!entry.options.disabled) return entry
   } catch {
     // The entry disappeared during teardown. Do not hide unrelated packages.
     return
   }
+}
+
+function loaderName(ctx: Context, fiber: Fiber): string | undefined {
+  return activeEntry(ctx, fiber)?.options.name
 }
 
 function* labels(effects: ReturnType<Fiber['getEffects']>): Generator<string> {
@@ -358,7 +388,7 @@ function refused(): never {
 }
 
 export async function dispatchHttp(ctx: Context, body: PluginHttpCall['body'], peer: unknown, allowed: () => boolean, signal: AbortSignal) {
-  const owner = peer as { principal?: { kind?: string }; signal?: AbortSignal } | undefined
+  const owner = peer as OwnerPeerLike | undefined
   if (owner?.principal?.kind !== 'owner' || !owner.signal || body.endpoint === BOT_ENDPOINT
     || !validHttpEndpoint(body.endpoint) || !allowed()) refused()
   signal = AbortSignal.any([signal, owner.signal])
@@ -411,4 +441,93 @@ export async function dispatchHttp(ctx: Context, body: PluginHttpCall['body'], p
   } finally {
     void reader.cancel().catch(() => {})
   }
+}
+
+// Invoke only the installed Grind handler, in process. No HTTP listener, browser
+// credentials, navigating WebView or fallback to an unowned prefix.
+export function createGrindDispatcher(ctx: Context, peer: unknown) {
+  const owner = peer as OwnerPeerLike | undefined
+  const lifetime = owner?.signal
+  let upload: GrindUpload | undefined
+  return async (body: unknown, signal: AbortSignal) => {
+    if (owner?.principal?.kind !== 'owner' || !lifetime || owner.signal !== lifetime) refused()
+    const active = AbortSignal.any([signal, lifetime])
+    active.throwIfAborted()
+    upload ??= new GrindUpload(lifetime)
+    return dispatchGrind(ctx, owner, body, active, upload)
+  }
+}
+
+async function dispatchGrind(ctx: Context, peer: OwnerPeerLike, body: unknown, signal: AbortSignal, upload: GrindUpload) {
+  const request = grindRequestSchema.parse(body)
+  const server = ctx.reflect._getImpl('webServer')?.value as WebServer | undefined
+  const prefix = '/diagnostic-tutor/' + request.operation.split('/')[0]
+  const route = server?.prefixes instanceof Map ? server.prefixes.get(prefix) : undefined
+  const owner = route && webOwners.get(route)
+  if (!route || route.kind !== 'prefix' || route.path !== prefix || route.auth !== 'required'
+    || !owner || owner.handler !== route.handler || typeof route.handler !== 'function'
+    || loaderName(ctx, owner.fiber) !== 'dsh-grind') {
+    throw new RpcError('CAPABILITY_NOT_SUPPORTED', 'Grind is unavailable.')
+  }
+  let operation: string = request.operation
+  const query = new URLSearchParams(request.method === 'GET' ? request.query as Record<string, string> : {})
+  let chunks: Buffer[] = []
+  if (request.operation === 'book/chunk') {
+    const ready = upload.accept(request.payload, owner)
+    if (!ready) return { status: 200, json: { ok: true, pending: true } }
+    chunks = ready
+    operation = request.payload.sizes ? 'book/photos' : 'book/add'
+    query.set('name', request.payload.name)
+    if (request.payload.sizes) query.set('sizes', request.payload.sizes.join(','))
+  } else if (request.method === 'POST') {
+    chunks = [Buffer.from(JSON.stringify(request.payload))]
+  }
+  const req = Object.assign(Readable.from(chunks), {
+    headers: { 'content-length': String(chunks.reduce((sum, chunk) => sum + chunk.length, 0)) },
+    method: request.method, url: '/diagnostic-tutor/' + operation + (query.size ? '?' + query.toString() : ''),
+  })
+  let json: unknown
+  let mime = ''
+  const res = {
+    statusCode: 200,
+    setHeader(key: string, value: string) {
+      if (key.toLowerCase() === 'content-type') mime = value.split(';')[0]!.trim().toLowerCase()
+    },
+    end(data: string | Buffer) {
+      if (Buffer.byteLength(data) > MAX_SECURE_MESSAGE_BYTES) {
+        throw new RpcError('RESPONSE_TOO_LARGE', 'Grind response too large.')
+      }
+      if (res.statusCode === 200 && request.operation === 'voice/speak' && Buffer.isBuffer(data) && /^audio\/[a-z0-9.+-]+$/.test(mime)) {
+        json = { audio: data.toString('base64'), mime }
+      } else if (res.statusCode === 200 && (request.operation === 'share/lesson' || request.operation === 'share/notes') && mime === 'application/octet-stream') {
+        json = { html: data.toString() }
+      } else {
+        json = JSON.parse(data.toString())
+      }
+    },
+  }
+  try {
+    await withSignal(Promise.resolve(route.handler(req, res, peer)), signal)
+  } finally {
+    req.destroy()
+  }
+  if (res.statusCode !== 200 || !json || typeof json !== 'object') {
+    return { status: res.statusCode || 500, json: { ok: false, error: { code: grindErrorCode(json) } } }
+  }
+  if (request.operation === 'voice/state') json = publicGrindVoices.parse(json)
+  return { status: 200, json }
+}
+
+// Exclude credentials, service URLs, execution settings, reference files and logs.
+const voiceLabel = z.object({ id: z.string(), name: z.string() })
+const publicGrindVoices = z.object({
+  ok: z.literal(true), ready: z.boolean(),
+  deepseek: z.object({ ready: z.boolean() }).optional(),
+  openai: z.array(voiceLabel.extend({ voices: z.array(voiceLabel) })).optional(),
+  gptsovits: z.object({ version: z.string(), voices: z.array(voiceLabel) }).optional(),
+})
+
+function grindErrorCode(json: unknown) {
+  const code = (json as { error?: { code?: unknown } } | null)?.error?.code
+  return typeof code === 'string' && /^[a-z][a-z-]{0,48}$/.test(code) ? code : 'grind/request-failed'
 }
