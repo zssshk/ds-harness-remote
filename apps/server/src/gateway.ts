@@ -77,6 +77,11 @@ const ATTENTION_SIGNAL_REFILL_PER_SEC = 1
 
 /** Protocol v1 default: at most 256 ICE candidates per logical connection. */
 export const MAX_ICE_CANDIDATES_PER_CONNECTION = 256
+/** Per-socket byte budget per rate window; excess authenticated frames queue instead of disconnecting. */
+const MAX_BYTES_PER_SEC = 16 * MAX_RELAY_FRAME_BYTES
+/** Hard bounds on the per-socket throttle queue (the socket is paused well before these). */
+const MAX_QUEUED_FRAMES = 8192
+const MAX_QUEUED_BYTES = 64 * MAX_RELAY_FRAME_BYTES
 /** Default fallback budget when TURN is enabled (or WebRTC is disabled). */
 const WEBRTC_FALLBACK_TIMEOUT_MS = 12_000
 /** Shorter fallback budget when only direct LAN/P2P paths are available without TURN. */
@@ -539,6 +544,40 @@ export class Gateway {
     deadline.unref()
 
     let windowStart = Date.now(), frames = 0, bytes = 0, droppedFrames = 0, droppedBytes = 0
+    // Authenticated frames that exceed the per-second frame/byte budget are
+    // queued and the socket is paused (TCP backpressure) until the next
+    // window, instead of tearing down the whole Host/Client control
+    // connection. A sync burst therefore slows down; it does not disconnect
+    // every logical link on the socket. The queue is hard-bounded: on
+    // overflow only the offending logical connection is dropped.
+    type QueuedFrame = { text: string; binary: boolean; frameBytes: number }
+    const queue: QueuedFrame[] = []
+    let queuedBytes = 0
+    let throttleTimer: ReturnType<typeof setTimeout> | undefined
+    let loggedThrottleWindow = -1
+    let loggedDroppedWindow = -1
+    const clearThrottle = (): void => {
+      if (throttleTimer !== undefined) clearTimeout(throttleTimer)
+      throttleTimer = undefined
+      queue.length = 0
+      queuedBytes = 0
+    }
+    const resetWindowIfNeeded = (): void => {
+      if (Date.now() - windowStart < 1000) return
+      windowStart = Date.now()
+      frames = 0
+      bytes = 0
+      droppedFrames = 0
+      droppedBytes = 0
+    }
+    const frameConnectionId = (text: string): string | undefined => {
+      try {
+        const parsed = JSON.parse(text) as { payload?: { connectionId?: unknown } }
+        return typeof parsed.payload?.connectionId === 'string' ? parsed.payload.connectionId : undefined
+      } catch {
+        return undefined
+      }
+    }
     ws.on('error', (error) => {
       // Error messages can embed payload fragments: log the class and errno only.
       this.logger.warn('ws_socket_error', {
@@ -551,6 +590,7 @@ export class Gateway {
       state = 'closed'
       clearDeadline()
       clearGrace()
+      clearThrottle()
       this.logger.info('ws_connection_closed', {
         ...(peer ? { peerId: peer.id, role: peer.role } : {}),
         code,
@@ -559,31 +599,37 @@ export class Gateway {
       })
       if (peer && this.isPeerActive(peer)) this.disconnectPeer(peer, 'CONNECTION_FAILED')
     })
-    ws.on('message', (raw, binary) => {
+    const processFrame = (entry: QueuedFrame): void => {
       // Frames arriving after the handshake deadline are dropped before any
       // parsing, authentication or store access can happen.
       if (state !== 'awaiting_hello' && state !== 'authenticated') return
       if (ws.readyState !== WebSocket.OPEN) return
       let frame: ControlFrame | undefined
       try {
-        if (binary) throw new ApiError('INVALID_MESSAGE')
-        const text = raw.toString()
-        const frameBytes = Buffer.byteLength(text)
-        if (Date.now() - windowStart >= 1000) {
-          windowStart = Date.now()
-          frames = 0
-          bytes = 0
-          droppedFrames = 0
-          droppedBytes = 0
-        }
+        if (entry.binary) throw new ApiError('INVALID_MESSAGE')
+        const text = entry.text
+        const frameBytes = entry.frameBytes
+        resetWindowIfNeeded()
         const maxDroppedFrames = Math.max(this.maxFramesPerSec * 2, 1024)
         const maxDroppedBytes = 8 * MAX_RELAY_FRAME_BYTES
-        if (frames + droppedFrames + 1 > this.maxFramesPerSec + maxDroppedFrames
-          || bytes + droppedBytes + frameBytes > 16 * MAX_RELAY_FRAME_BYTES + maxDroppedBytes) {
-          throw new ApiError('RATE_LIMITED')
-        }
-        if (state === 'awaiting_hello' && (++frames > this.maxFramesPerSec || (bytes += frameBytes) > 16 * MAX_RELAY_FRAME_BYTES)) {
-          throw new ApiError('RATE_LIMITED')
+        if (state === 'awaiting_hello') {
+          frames += 1
+          bytes += frameBytes
+          if (frames > this.maxFramesPerSec || bytes > MAX_BYTES_PER_SEC) {
+            // Pre-auth floods have no established peer to protect: reject the
+            // socket, but log which budget tripped and by how much.
+            this.logger.warn('ws_rate_limited', {
+              reason: frames > this.maxFramesPerSec && bytes > MAX_BYTES_PER_SEC
+                ? 'frames+bytes'
+                : frames > this.maxFramesPerSec ? 'frames' : 'bytes',
+              frames,
+              bytes,
+              frameBytes,
+              maxFramesPerSec: this.maxFramesPerSec,
+              maxBytesPerSec: MAX_BYTES_PER_SEC,
+            })
+            throw new ApiError('RATE_LIMITED')
+          }
         }
         const envelope = JSON.parse(text) as { v?: unknown }
         if (envelope && envelope.v !== 1) throw new ApiError('UNSUPPORTED_VERSION')
@@ -677,33 +723,55 @@ export class Gateway {
         if (!peer || !this.isPeerActive(peer)) throw new ApiError('AUTH_INVALID')
         this.store.get(peer.id, peer.account)
         if (this.isDroppedLinkFrame(peer, frame)) {
-          if (++droppedFrames > maxDroppedFrames || (droppedBytes += frameBytes) > maxDroppedBytes) {
-            throw new ApiError('RATE_LIMITED')
+          // Late frames for an already-dropped link are absorbed silently.
+          // Even a sustained stale flood only loses those frames; it must not
+          // disconnect the peer's other, healthy links.
+          droppedFrames += 1
+          droppedBytes += frameBytes
+          if ((droppedFrames > maxDroppedFrames || droppedBytes > maxDroppedBytes)
+            && loggedDroppedWindow !== windowStart) {
+            loggedDroppedWindow = windowStart
+            this.logger.warn('ws_rate_limited_dropped', {
+              peerId: peer.id,
+              role: peer.role,
+              reason: droppedFrames > maxDroppedFrames && droppedBytes > maxDroppedBytes
+                ? 'frames+bytes'
+                : droppedFrames > maxDroppedFrames ? 'frames' : 'bytes',
+              droppedFrames,
+              droppedBytes,
+              maxDroppedFrames,
+              maxDroppedBytes,
+            })
           }
           return
         }
-        if (++frames > this.maxFramesPerSec || (bytes += frameBytes) > 16 * MAX_RELAY_FRAME_BYTES) {
-          throw new ApiError('RATE_LIMITED')
-        }
+        frames += 1
+        bytes += frameBytes
         this.handle(peer, frame)
       } catch (error) {
         const code = error instanceof ApiError ? error.code : 'INVALID_MESSAGE'
         this.logger.warn('ws_message_error', {
           code,
           peerId: peer?.id,
+          frames,
+          bytes,
+          queuedFrames: queue.length,
+          queuedBytes,
           // Never log error.message: JSON parse failures echo the payload.
           errorName: errorName(error),
         })
-        // Valid connection-scoped failures must not close the Host's other clients.
+        // Valid connection-scoped failures must not close the Host's other
+        // clients — including RATE_LIMITED on one logical connection.
         const connectionId = (frame?.payload as { connectionId?: unknown } | undefined)?.connectionId
-        if (peer && typeof connectionId === 'string' && code !== 'RATE_LIMITED') {
+        if (peer && typeof connectionId === 'string') {
           const link = this.links.get(connectionId)
           if (link && (link.hostPeer === peer || link.clientPeer === peer)) { this.drop(link, code); return }
-          this.send(peer, createControlFrame('error', { code, message: code, connectionId, retryable: false }))
+          this.send(peer, createControlFrame('error', { code, message: code, connectionId, retryable: code === 'RATE_LIMITED' }))
           return
         }
         state = 'closing'
         clearDeadline()
+        clearThrottle()
         if (ws.readyState === WebSocket.OPEN) {
           try { ws.send(JSON.stringify(createControlFrame('error', { code, message: code, retryable: false }))) } catch { /* closing anyway */ }
         }
@@ -713,6 +781,107 @@ export class Gateway {
           terminateSoon(ws)
         }
       }
+    }
+    const drainQueue = (): void => {
+      while (queue.length > 0) {
+        if (state !== 'awaiting_hello' && state !== 'authenticated') { clearThrottle(); return }
+        resetWindowIfNeeded()
+        const head = queue[0]!
+        if (state === 'authenticated'
+          && (frames + 1 > this.maxFramesPerSec || bytes + head.frameBytes > MAX_BYTES_PER_SEC)) {
+          if (loggedThrottleWindow !== windowStart) {
+            loggedThrottleWindow = windowStart
+            this.logger.warn('ws_rate_limited_throttled', {
+              peerId: peer?.id,
+              role: peer?.role,
+              reason: frames + 1 > this.maxFramesPerSec && bytes + head.frameBytes > MAX_BYTES_PER_SEC
+                ? 'frames+bytes'
+                : frames + 1 > this.maxFramesPerSec ? 'frames' : 'bytes',
+              frames,
+              bytes,
+              frameBytes: head.frameBytes,
+              maxFramesPerSec: this.maxFramesPerSec,
+              maxBytesPerSec: MAX_BYTES_PER_SEC,
+              queuedFrames: queue.length,
+              queuedBytes,
+            })
+          }
+          try { ws.pause() } catch { /* socket already closing */ }
+          if (throttleTimer === undefined) {
+            throttleTimer = setTimeout(() => {
+              throttleTimer = undefined
+              resetWindowIfNeeded()
+              try { ws.resume() } catch { /* socket already closing */ }
+              drainQueue()
+            }, Math.max(1, windowStart + 1000 - Date.now()))
+            throttleTimer.unref()
+          }
+          return
+        }
+        queue.shift()
+        queuedBytes -= head.frameBytes
+        processFrame(head)
+      }
+      try { if (ws.isPaused) ws.resume() } catch { /* socket already closing */ }
+    }
+    const enqueueFrame = (entry: QueuedFrame): void => {
+      // Heartbeat pong replies bypass a throttled queue so a data burst
+      // cannot starve liveness checks into a heartbeat disconnect.
+      // Peer-initiated pings stay queued and rate-limited like any frame.
+      if (queue.length > 0 && state === 'authenticated' && !entry.binary) {
+        try {
+          const type = (JSON.parse(entry.text) as { type?: unknown }).type
+          if (type === 'pong') { processFrame(entry); return }
+        } catch { /* fall through to the queue; processFrame reports it */ }
+      }
+      if (queue.length + 1 > MAX_QUEUED_FRAMES || queuedBytes + entry.frameBytes > MAX_QUEUED_BYTES) {
+        const connectionId = entry.binary ? undefined : frameConnectionId(entry.text)
+        this.logger.warn('ws_rate_limit_queue_overflow', {
+          peerId: peer?.id,
+          role: peer?.role,
+          queuedFrames: queue.length,
+          queuedBytes,
+          frameBytes: entry.frameBytes,
+          connectionId: safeText(connectionId),
+        })
+        const link = connectionId === undefined ? undefined : this.links.get(connectionId)
+        if (peer && link && (link.hostPeer === peer || link.clientPeer === peer)) {
+          // Isolate the flood to its logical connection: drop that link and
+          // purge its queued frames; the peer and its other links stay up.
+          this.drop(link, 'RATE_LIMITED')
+          for (let i = queue.length - 1; i >= 0; i -= 1) {
+            if (frameConnectionId(queue[i]!.text) === connectionId) {
+              queuedBytes -= queue[i]!.frameBytes
+              queue.splice(i, 1)
+            }
+          }
+          drainQueue()
+          return
+        }
+        // No logical connection to isolate (control-frame flood): close only
+        // this socket.
+        state = 'closing'
+        clearDeadline()
+        clearThrottle()
+        if (ws.readyState === WebSocket.OPEN) {
+          try { ws.send(JSON.stringify(createControlFrame('error', { code: 'RATE_LIMITED', message: 'RATE_LIMITED', retryable: true }))) } catch { /* closing anyway */ }
+        }
+        if (peer) this.disconnectPeer(peer, 'RATE_LIMITED')
+        else {
+          try { ws.close(4001, 'RATE_LIMITED') } catch { /* terminate below */ }
+          terminateSoon(ws)
+        }
+        return
+      }
+      queue.push(entry)
+      queuedBytes += entry.frameBytes
+      drainQueue()
+    }
+    ws.on('message', (raw, binary) => {
+      if (state !== 'awaiting_hello' && state !== 'authenticated') return
+      if (ws.readyState !== WebSocket.OPEN) return
+      const text = raw.toString()
+      enqueueFrame({ text, binary, frameBytes: Buffer.byteLength(text) })
     })
   }
   private handle(peer: Peer, frame: ControlFrame): void {
@@ -803,7 +972,18 @@ export class Gateway {
       if (clientLinkCount >= MAX_CLIENT_LINKS_PER_DEVICE
         || (isModernHost && provisionalPairCount >= MAX_PROVISIONAL_LINKS_PER_PAIR)
         || survivingLinkCount >= 256) {
-        throw new ApiError('RATE_LIMITED')
+        // Reject only this connect.request. Throwing here would close the
+        // Client socket and drop its other, healthy links with it.
+        this.logger.warn('ws_rate_limited', {
+          peerId: peer.id,
+          role: peer.role,
+          reason: 'links',
+          clientLinkCount,
+          provisionalPairCount,
+          survivingLinkCount,
+        })
+        this.send(peer, createControlFrame('error', { code: 'RATE_LIMITED', message: 'RATE_LIMITED', retryable: true }))
+        return
       }
       for (const old of [...this.links.values()]) {
         if (shouldDrop(old)) {
