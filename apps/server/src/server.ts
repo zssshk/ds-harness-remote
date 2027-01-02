@@ -113,6 +113,9 @@ export {
 export type { GatewayTimingOptions, NormalizedGatewayOptions } from './config.js'
 
 const loginSchema = z.object({ email: z.string().min(1).max(254), password: z.string().min(1).max(1024) }).strict()
+const deviceRenameSchema = z.object({
+  name: z.string().trim().min(1).refine(value => Buffer.byteLength(value) <= MAX_DEVICE_NAME_LENGTH),
+})
 const publicDir = fileURLToPath(new URL('../dist/public/', import.meta.url))
 function readAssets(): Map<string, Buffer> {
   if (!existsSync(publicDir)) return new Map()
@@ -489,8 +492,7 @@ export function createRemoteServer(config: Config) {
         return account
       }
       const patchAccount = authorizePatch()
-      const { name } = z.object({ name: z.string().trim().min(1)
-        .refine(value => Buffer.byteLength(value) <= MAX_DEVICE_NAME_LENGTH) }).parse(await body(req))
+      const { name } = deviceRenameSchema.parse(await body(req))
       await store.rename(targetId, name, patchAccount, { authorize: () => { if (authorizePatch() !== patchAccount) throw new ApiError('AUTH_INVALID', 401) } })
       json(res, 200, { name }); return
     }
@@ -619,7 +621,7 @@ export function createRemoteServer(config: Config) {
     const renameMatch = /^\/api\/v1\/devices\/([^/]+)\/name$/.exec(path)
     if (method === 'POST' && renameMatch) {
       const session = accountAuth(req)
-      const { name } = z.object({ name: z.string().trim().min(1).max(80) }).parse(await body(req))
+      const { name } = deviceRenameSchema.parse(await body(req))
       const updated = await store.rename(renameMatch[1]!, name, session.account, { authorize: () => { if (accountAuth(req).account !== session.account) throw new ApiError('AUTH_INVALID', 401) } })
       json(res, 200, descriptor(updated)); return
     }

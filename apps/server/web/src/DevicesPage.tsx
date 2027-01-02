@@ -8,6 +8,7 @@ import { navigate } from './main'
 import { ThemeToggle } from './ThemeToggle'
 import { SiteFooter } from './SiteFooter'
 const { Paragraph, Text, Title } = Typography
+const MAX_DEVICE_NAME_BYTES = 128
 function internal(event: React.MouseEvent<HTMLAnchorElement>, path: string) {
   if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
   event.preventDefault(); navigate(path)
@@ -32,6 +33,7 @@ export function DevicesPage({ account, isAdmin, onSignedOut }: { account: string
     if (!renaming) return
     const name = newName.trim()
     if (!name) { setError('设备名称不能为空'); return }
+    if (new TextEncoder().encode(name).byteLength > MAX_DEVICE_NAME_BYTES) { setError(`设备名称不能超过 ${MAX_DEVICE_NAME_BYTES} 字节`); return }
     setSavingName(true); setError('')
     try { await api(`/devices/${encodeURIComponent(renaming.deviceId)}/name`, { name }); setRenaming(undefined); await load() }
     catch (err) { setError(err instanceof Error ? err.message : '改名失败，请重试。') }
@@ -60,7 +62,7 @@ export function DevicesPage({ account, isAdmin, onSignedOut }: { account: string
     {
       title: '设备名称', dataIndex: 'name', key: 'name', render: (name: string, d) => renaming?.deviceId === d.deviceId
         ? <Space size={6}>
-            <Input size="small" value={newName} autoFocus maxLength={80} style={{ width: 200 }} onChange={event => setNewName(event.target.value)} onPressEnter={() => void submitRename()} onKeyDown={event => { if (event.key === 'Escape') setRenaming(undefined) }} />
+            <Input size="small" value={newName} autoFocus maxLength={MAX_DEVICE_NAME_BYTES} style={{ width: 200 }} onChange={event => setNewName(event.target.value)} onPressEnter={() => void submitRename()} onKeyDown={event => { if (event.key === 'Escape') setRenaming(undefined) }} />
             <Button size="small" type="primary" loading={savingName} onClick={() => void submitRename()}>保存</Button>
             <Button size="small" onClick={() => setRenaming(undefined)}>取消</Button>
           </Space>

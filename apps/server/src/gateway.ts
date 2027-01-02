@@ -8,11 +8,13 @@ import {
   ATTENTION_SIGNAL_CAPABILITY,
   ICE_PREFETCH_CAPABILITY,
   FAST_LAN_CAPABILITY,
+  PROTOCOL_VERSION,
   createControlFrame,
   decodeControlFrame,
   hostAttentionSignalPayloadSchema,
   MAX_CONTROL_FRAME_BYTES,
   MAX_RELAY_FRAME_BYTES,
+  parseWireJson,
   SERVER_SHUTDOWN_CLOSE_CODE,
   SERVER_SHUTDOWN_CLOSE_REASON,
   type AttentionDigest,
@@ -550,7 +552,7 @@ export class Gateway {
     // connection. A sync burst therefore slows down; it does not disconnect
     // every logical link on the socket. The queue is hard-bounded: on
     // overflow only the offending logical connection is dropped.
-    type QueuedFrame = { text: string; binary: boolean; frameBytes: number }
+    type QueuedFrame = { raw: unknown; binary: boolean; frameBytes: number }
     const queue: QueuedFrame[] = []
     let queuedBytes = 0
     let throttleTimer: ReturnType<typeof setTimeout> | undefined
@@ -570,9 +572,10 @@ export class Gateway {
       droppedFrames = 0
       droppedBytes = 0
     }
-    const frameConnectionId = (text: string): string | undefined => {
+    const frameConnectionId = (raw: unknown): string | undefined => {
       try {
-        const parsed = JSON.parse(text) as { payload?: { connectionId?: unknown } }
+        if (!Buffer.isBuffer(raw)) return undefined
+        const parsed = parseWireJson(raw) as { payload?: { connectionId?: unknown } }
         return typeof parsed.payload?.connectionId === 'string' ? parsed.payload.connectionId : undefined
       } catch {
         return undefined
@@ -606,9 +609,12 @@ export class Gateway {
       if (ws.readyState !== WebSocket.OPEN) return
       let frame: ControlFrame | undefined
       try {
-        if (entry.binary) throw new ApiError('INVALID_MESSAGE')
-        const text = entry.text
-        const frameBytes = entry.frameBytes
+        // Upstream #1307 raw-frame validation, adapted to the throttle
+        // queue: only a real Buffer is a control frame, and its byte
+        // length (not a re-encoded string length) is the budget charge.
+        if (entry.binary || !Buffer.isBuffer(entry.raw)) throw new ApiError('INVALID_MESSAGE')
+        const raw = entry.raw
+        const frameBytes = raw.byteLength
         resetWindowIfNeeded()
         const maxDroppedFrames = Math.max(this.maxFramesPerSec * 2, 1024)
         const maxDroppedBytes = 8 * MAX_RELAY_FRAME_BYTES
@@ -631,9 +637,19 @@ export class Gateway {
             throw new ApiError('RATE_LIMITED')
           }
         }
-        const envelope = JSON.parse(text) as { v?: unknown }
-        if (envelope && envelope.v !== 1) throw new ApiError('UNSUPPORTED_VERSION')
-        frame = decodeControlFrame(text)
+        const parsed = parseWireJson(raw)
+        if (
+          parsed !== null
+          && typeof parsed === 'object'
+          && !Array.isArray(parsed)
+          && 'v' in parsed
+          && typeof parsed.v === 'number'
+          && Number.isSafeInteger(parsed.v)
+          && parsed.v !== PROTOCOL_VERSION
+        ) {
+          throw new ApiError('UNSUPPORTED_VERSION')
+        }
+        frame = decodeControlFrame(raw)
         if (state === 'awaiting_hello') {
           if (frame.type !== 'hello') throw new ApiError('AUTH_REQUIRED')
           const p = frame.payload as HelloPayload
@@ -830,12 +846,12 @@ export class Gateway {
       // Peer-initiated pings stay queued and rate-limited like any frame.
       if (queue.length > 0 && state === 'authenticated' && !entry.binary) {
         try {
-          const type = (JSON.parse(entry.text) as { type?: unknown }).type
+          const type = Buffer.isBuffer(entry.raw) ? (parseWireJson(entry.raw) as { type?: unknown }).type : undefined
           if (type === 'pong') { processFrame(entry); return }
         } catch { /* fall through to the queue; processFrame reports it */ }
       }
       if (queue.length + 1 > MAX_QUEUED_FRAMES || queuedBytes + entry.frameBytes > MAX_QUEUED_BYTES) {
-        const connectionId = entry.binary ? undefined : frameConnectionId(entry.text)
+        const connectionId = entry.binary ? undefined : frameConnectionId(entry.raw)
         this.logger.warn('ws_rate_limit_queue_overflow', {
           peerId: peer?.id,
           role: peer?.role,
@@ -850,7 +866,7 @@ export class Gateway {
           // purge its queued frames; the peer and its other links stay up.
           this.drop(link, 'RATE_LIMITED')
           for (let i = queue.length - 1; i >= 0; i -= 1) {
-            if (frameConnectionId(queue[i]!.text) === connectionId) {
+            if (frameConnectionId(queue[i]!.raw) === connectionId) {
               queuedBytes -= queue[i]!.frameBytes
               queue.splice(i, 1)
             }
@@ -880,8 +896,12 @@ export class Gateway {
     ws.on('message', (raw, binary) => {
       if (state !== 'awaiting_hello' && state !== 'authenticated') return
       if (ws.readyState !== WebSocket.OPEN) return
-      const text = raw.toString()
-      enqueueFrame({ text, binary, frameBytes: Buffer.byteLength(text) })
+      const frameBytes = Buffer.isBuffer(raw)
+        ? raw.byteLength
+        : Array.isArray(raw)
+          ? raw.reduce((sum, part) => sum + (Buffer.isBuffer(part) ? part.byteLength : 0), 0)
+          : raw instanceof ArrayBuffer ? raw.byteLength : 0
+      enqueueFrame({ raw, binary, frameBytes })
     })
   }
   private handle(peer: Peer, frame: ControlFrame): void {
