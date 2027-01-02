@@ -1103,26 +1103,31 @@ describe('control authorization and encrypted relay', () => {
         await hA.next('connect.incoming')
       }
 
-      // A 4th sibling socket hitting MAX_PROVISIONAL_LINKS_PER_PAIR fails with RATE_LIMITED
-      // without disturbing cB's healthy link to hostB.
+      // A 4th sibling socket hitting MAX_PROVISIONAL_LINKS_PER_PAIR is
+      // rejected with RATE_LIMITED for that request only: its socket and
+      // cB's healthy link to hostB both stay up.
       const c4 = await socket(client)
       await c4.next('hello.ack')
-      const closed4 = once(c4.ws, 'close')
       c4.send('connect.request', { hostDeviceId: hostA.deviceId, preferredTransports: ['relay'] })
-      expect((await c4.next('error')).code).toBe('RATE_LIMITED')
-      await closed4
+      expect(await c4.next('error')).toMatchObject({ code: 'RATE_LIMITED', retryable: true })
+      expect(c4.ws.readyState).toBe(WebSocket.OPEN)
+      c4.send('ping', { nonce: 'c4-alive-after-rate-limit' })
+      expect(await c4.next('pong')).toEqual({ nonce: 'c4-alive-after-rate-limit' })
       expect(app.gateway.authorizeIce(client.deviceId, incB.connectionId)).toBe(true)
       expect(hB.messages.filter(m => m.type === 'error')).toHaveLength(0)
       cB.send('relay', { connectionId: incB.connectionId, targetDeviceId: hostB.deviceId, counter: 0, ciphertext: 'AQIDBA' })
       expect(await hB.next('relay')).toMatchObject({ connectionId: incB.connectionId })
 
-      // Re-requesting hostA on cB while hostA is rate-limited must reject with RATE_LIMITED
-      // before running the old-link replacement loop (never emitting a premature CONNECTION_REPLACED).
-      const closedB = once(cB.ws, 'close')
+      // Re-requesting hostA on cB while hostA is rate-limited must reject with
+      // RATE_LIMITED before running the old-link replacement loop, and must
+      // not tear down cB's existing link to hostB.
       cB.send('connect.request', { hostDeviceId: hostA.deviceId, preferredTransports: ['relay'] })
-      expect((await cB.next('error')).code).toBe('RATE_LIMITED')
-      expect((await hB.next('error')).code).toBe('RATE_LIMITED')
-      await closedB
+      expect(await cB.next('error')).toMatchObject({ code: 'RATE_LIMITED', retryable: true })
+      expect(cB.ws.readyState).toBe(WebSocket.OPEN)
+      expect(app.gateway.authorizeIce(client.deviceId, incB.connectionId)).toBe(true)
+      expect(hB.messages.filter(m => m.type === 'error')).toHaveLength(0)
+      cB.send('relay', { connectionId: incB.connectionId, targetDeviceId: hostB.deviceId, counter: 1, ciphertext: 'AQIDBA' })
+      expect(await hB.next('relay')).toMatchObject({ connectionId: incB.connectionId })
       expect(cB.messages.some(m => m.type === 'error' && m.payload.code === 'CONNECTION_REPLACED')).toBe(false)
       expect(hB.messages.some(m => m.type === 'error' && m.payload.code === 'CONNECTION_REPLACED')).toBe(false)
     } finally {
@@ -2151,8 +2156,9 @@ describe('stale link frame dropping and configurable rate limit', () => {
     expect(await ctx.host.next('pong')).toEqual({ nonce: 'host-survives-post-eviction-burst' })
     expect(ctx.host.messages.filter(m => m.type === 'error')).toHaveLength(0)
 
-    // Sustained stale traffic exceeding the 8 MiB/sec dropped-link byte ceiling is still bounded.
-    const hostClosed = once(ctx.host.ws, 'close')
+    // Sustained stale traffic exceeding the 8 MiB/sec dropped-link byte
+    // ceiling loses only those stale frames: the Host control connection
+    // stays up and receives no error frame.
     const hugeCiphertext = 'B'.repeat(128 * 1024)
     for (let i = 0; i < 70; i++) {
       ctx.host.send('relay', {
@@ -2162,12 +2168,11 @@ describe('stale link frame dropping and configurable rate limit', () => {
         ciphertext: hugeCiphertext,
       })
     }
-    expect(await ctx.host.next('error')).toMatchObject({
-      code: 'RATE_LIMITED',
-      retryable: false,
-    })
-    const [hostCloseCode] = await hostClosed
-    expect(hostCloseCode).toBe(4001)
+    await new Promise(resolve => setTimeout(resolve, 1050))
+    ctx.host.send('ping', { nonce: 'host-survives-stale-flood' })
+    expect(await ctx.host.next('pong')).toEqual({ nonce: 'host-survives-stale-flood' })
+    expect(ctx.host.ws.readyState).toBe(WebSocket.OPEN)
+    expect(ctx.host.messages.filter(m => m.type === 'error')).toHaveLength(0)
   })
 
   it('enforces configured maxFramesPerSec on active frames and immediately reaps a heartbeat-expired host on connect.request', async () => {
@@ -2198,17 +2203,55 @@ describe('stale link frame dropping and configurable rate limit', () => {
     })
     expect(app.gateway.peers.has(h.deviceId)).toBe(false)
 
-    // Active frames exceeding the configured 64 frames/sec threshold trigger RATE_LIMITED (4001).
-    const noisyClosed = once(noisyWire.ws, 'close')
+    // Active frames exceeding the configured 64 frames/sec threshold are
+    // throttled into the next window, not disconnected: every ping is
+    // eventually answered, in order, with no error frame.
     for (let i = 0; i < 70; i++) {
       noisyWire.send('ping', { nonce: `active-${i}` })
     }
-    expect(await noisyWire.next('error')).toMatchObject({
-      code: 'RATE_LIMITED',
-      retryable: false,
-    })
-    const [closeCode] = await noisyClosed
-    expect(closeCode).toBe(4001)
+    for (let i = 0; i < 70; i++) {
+      expect(await noisyWire.next('pong')).toEqual({ nonce: `active-${i}` })
+    }
+    expect(noisyWire.ws.readyState).toBe(WebSocket.OPEN)
+    expect(noisyWire.messages.filter(m => m.type === 'error')).toHaveLength(0)
+  })
+
+  it('throttles byte bursts over 16 MiB/sec without disconnecting and logs the tripped budget', async () => {
+    await app.close()
+    await start(password, [])
+    accountToken = (await request('/auth/login', 'POST', { email: account, password })).data.token
+    const ctx = await connection()
+    await handshake(ctx)
+
+    const lines: string[] = []
+    const spy = vi.spyOn(console, 'warn').mockImplementation((message: unknown) => { lines.push(String(message)) })
+    try {
+      // 24 relay frames of ~800 KiB each: far under the 512 frames/sec cap
+      // but over the 16 MiB/sec byte cap, so only the byte budget can trip.
+      const ciphertext = 'A'.repeat(800 * 1024)
+      for (let i = 0; i < 24; i++) {
+        ctx.host.send('relay', {
+          connectionId: ctx.connectionId,
+          targetDeviceId: ctx.c.deviceId,
+          counter: i,
+          ciphertext,
+        })
+      }
+      const until = Date.now() + 8000
+      while (ctx.client.messages.filter(m => m.type === 'relay').length < 24 && Date.now() < until) {
+        await new Promise(resolve => setTimeout(resolve, 50))
+      }
+      const relayed = ctx.client.messages.filter(m => m.type === 'relay')
+      expect(relayed.map(m => m.payload.counter)).toEqual(Array.from({ length: 24 }, (_, i) => i))
+    } finally {
+      spy.mockRestore()
+    }
+    expect(ctx.host.ws.readyState).toBe(WebSocket.OPEN)
+    expect(ctx.host.messages.filter(m => m.type === 'error')).toHaveLength(0)
+    const throttled = lines.filter(line => line.includes('ws_rate_limited_throttled'))
+    expect(throttled.length).toBeGreaterThan(0)
+    expect(throttled[0]).toContain('"reason":"bytes"')
+    expect(throttled[0]).toContain('"maxBytesPerSec":16777216')
   })
 
   it('preserves TURN in preferredTransports under relayFirst and authorizes post-handshake TURN credentials to both peers of the live connection', async () => {
